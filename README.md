@@ -6,7 +6,7 @@
 
 - **Official Website & Download:** https://greenc.cungchat.com
 - **Platform:** Windows 10 / 11 (64-bit)
-- **Version:** 2.2.3 (Rust + Tauri v2 + Svelte 5)
+- **Version:** 2.4.1 (Rust + Tauri v2 + Svelte 5)
 - **Languages:** English & Vietnamese
 - **License:** [Apache License 2.0](LICENSE)
 
@@ -28,28 +28,33 @@
 
 ## Features & Screenshots
 
-### 1. Overview & Space Lens
-Monitor C: drive free space, daily growth rate, days remaining before full, and inspect the interactive **Space Lens** treemap to spot large folders immediately.
+### 1. Home — One-Click "Make C: Green Now" & Impact Scorecard
+See your C: drive health against your goal at a glance, run goal-driven 5-tier cleanup in one click, and track real space saved over time along with the top junk-generating apps.
 
-![GreenC Overview](docs/screenshots/en/dashboard.png)
+![GreenC Home](docs/screenshots/en/dashboard.png)
 
-### 2. Smart Junk Cleanup
-Automatically detects reclaimable caches from Zalo PC, Chrome, Edge, and Windows Temp with real-time progress and Safety Vault backup enabled by default.
+### 2. One-Click Restore & 7-Day Safety Vault
+Browse every backed-up cleanup package and relocated folder grouped by date or app, inspect individual files, and restore anything back to its original place in one click.
 
-![GreenC Cleanup](docs/screenshots/en/cleanup.png)
+![GreenC Restore & Safety Vault](docs/screenshots/en/vault.png)
 
 ### 3. Safe Relocation to Drive D:
-Relocate Windows Known Folders and heavy app directories to drive D: seamlessly, with one-click undo and link health checks.
+Move Zalo PC data, Windows Known Folders (`Downloads`, `Documents`, `Pictures`, `Videos`), and heavy app directories to drive D: in batches or individually, with full undo support.
 
 ![GreenC Relocate](docs/screenshots/en/relocate.png)
 
-### 4. Canary Safety Vault (7-Day Backup)
-Inspect quarantined ZIP64 archives stored on your secondary drive and restore any file or full backup in one click.
+### 4. Detailed Smart Cleanup
+Filter cleanup profiles across Windows Temp, browsers, chat & social apps, crash dumps, dev packages, and old versions — with Canary Safety Vault protection enabled by default.
 
-![GreenC Safety Vault](docs/screenshots/en/vault.png)
+![GreenC Cleanup](docs/screenshots/en/cleanup.png)
 
-### 5. Settings & Per-Drive Quotas
-Switch between **English** and **Vietnamese**, choose your backup drive and retention days, and configure per-drive storage limits.
+### 5. Disk Map (Space Lens) & Growth Forecast
+Monitor C: drive free space, daily growth rate, days remaining before full, and explore the interactive **Space Lens** treemap to spot large folders immediately.
+
+![GreenC Disk Map & Space Lens](docs/screenshots/en/spacelens.png)
+
+### 6. Settings & Per-Drive Quotas
+Switch instantly across 50 languages, toggle Light/Dark theme, choose your backup drive and retention days, and configure background protection & per-drive storage limits.
 
 ![GreenC Settings](docs/screenshots/en/settings.png)
 

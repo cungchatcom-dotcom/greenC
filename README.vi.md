@@ -6,7 +6,7 @@
 
 - **Trang chủ & Tải về:** https://greenc.cungchat.com
 - **Nền tảng:** Windows 10 / 11 (64-bit)
-- **Phiên bản:** 2.2.3 (Rust + Tauri v2 + Svelte 5)
+- **Phiên bản:** 2.4.1 (Rust + Tauri v2 + Svelte 5)
 - **Ngôn ngữ:** Tiếng Việt & English
 - **Giấy phép:** [Apache License 2.0](LICENSE)
 
@@ -28,28 +28,33 @@
 
 ## Tính năng & Ảnh chụp màn hình thực tế
 
-### 1. Tổng quan & Bản đồ dung lượng (Space Lens)
-Theo dõi dung lượng trống ổ C, tốc độ tăng mỗi ngày, dự báo số ngày trước khi đầy và xem bản đồ **Space Lens** để biết ngay thư mục nào chiếm chỗ nhiều nhất.
+### 1. Trang chủ — Làm xanh ổ C: ngay & Hiệu quả của GreenC
+Xem nhanh tình trạng ổ C so với mục tiêu xanh, bấm 1 chạm để chạy dọn dẹp 5 tầng theo mục tiêu, và theo dõi biểu đồ dung lượng đã giải phóng thực tế cùng nhóm ứng dụng sinh nhiều rác nhất.
 
-![Tổng quan GreenC](docs/screenshots/dashboard.png)
+![Trang chủ GreenC](docs/screenshots/dashboard.png)
 
-### 2. Dọn dẹp file rác thông minh
-Tự động quét file tạm từ Zalo PC, Chrome, Edge và Windows Temp kèm tiến trình trực tiếp và chế độ sao lưu vào Kho an toàn bật sẵn.
+### 2. Khôi phục dữ liệu 1 chạm & Kho an toàn 7 ngày
+Xem toàn bộ các gói dự phòng đã dọn và thư mục đã di chuyển gom theo ngày hoặc ứng dụng, xem lẻ từng tệp và khôi phục về đúng chỗ cũ chỉ với 1 cú bấm.
 
-![Dọn dẹp GreenC](docs/screenshots/cleanup.png)
+![Khôi phục & Kho an toàn GreenC](docs/screenshots/vault.png)
 
 ### 3. Di chuyển dữ liệu sang ổ D an toàn
-Chuyển các thư mục Windows quen thuộc và thư mục ứng dụng nặng sang ổ D nhẹ nhàng, giữ nguyên cách mở file và hỗ trợ hoàn tác 1 chạm.
+Chuyển dữ liệu Zalo PC, thư mục cá nhân Windows (`Downloads`, `Documents`, `Pictures`, `Videos`) và dữ liệu ứng dụng nặng sang ổ D hàng loạt hoặc từng mục, có thể hoàn tác bất cứ lúc nào.
 
 ![Di chuyển sang ổ D trên GreenC](docs/screenshots/relocate.png)
 
-### 4. Kho an toàn 7 ngày (Canary Safety Vault)
-Xem danh sách các gói ZIP64 đang lưu dự phòng trên ổ D và khôi phục lại bất kỳ file nào chỉ với 1 cú bấm.
+### 4. Dọn dẹp chi tiết thông minh
+Tùy chọn hồ sơ dọn dẹp từ Temp Windows, trình duyệt, ứng dụng chat & mạng xã hội, Crash Dumps, gói Dev và bản cũ — luôn bật sẵn cơ chế bảo vệ Canary Safety Vault.
 
-![Kho an toàn GreenC](docs/screenshots/vault.png)
+![Dọn dẹp GreenC](docs/screenshots/cleanup.png)
 
-### 5. Cài đặt đơn giản & Hạn mức theo ổ đĩa
-Đổi ngôn ngữ **Tiếng Việt / English** trực tiếp, chọn ổ D lưu Kho dự phòng, chỉnh số ngày giữ bản lưu và đặt hạn mức cho từng ổ đĩa.
+### 5. Bản đồ ổ đĩa (Space Lens) & Dự báo tăng trưởng
+Theo dõi dung lượng trống ổ C, tốc độ phình dung lượng mỗi ngày, dự báo số ngày trước khi đầy và xem bản đồ **Space Lens** để nhận diện ngay thư mục chiếm chỗ nhiều nhất.
+
+![Bản đồ ổ đĩa Space Lens trên GreenC](docs/screenshots/spacelens.png)
+
+### 6. Cài đặt & Hạn mức theo ổ đĩa
+Đổi ngôn ngữ tức thì giữa 50 ngôn ngữ, chọn giao diện Sáng/Tối, chọn ổ dự phòng, chỉnh số ngày giữ bản lưu và đặt mục tiêu bảo vệ chạy ngầm cho từng ổ đĩa.
 
 ![Cài đặt GreenC](docs/screenshots/settings.png)
 
