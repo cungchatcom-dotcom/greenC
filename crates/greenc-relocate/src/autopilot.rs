@@ -343,8 +343,12 @@ pub fn filter_non_overlapping_compaction_dirs(
         .collect()
 }
 
-/// Returns `true` if `path` is a system root or OS directory that must NEVER be backed-up-and-deleted.
+/// Returns `true` if `path` is a system root, OS directory, or browser user profile directory
+/// that must NEVER be backed-up-and-deleted.
 pub fn is_protected_backup_source(path: &Path) -> bool {
+    if greenc_core::config::is_protected_browser_user_data_path(path) {
+        return true;
+    }
     let norm = norm_path(path);
     if norm.is_empty() || norm == "\\" || norm == "/" {
         return true;
@@ -414,6 +418,9 @@ pub fn collect_folder_backup_candidates(
                 break;
             }
             let p = entry.path();
+            if greenc_core::config::is_protected_browser_user_data_path(&p) {
+                continue;
+            }
             let Ok(em) = std::fs::symlink_metadata(&p) else {
                 continue;
             };
@@ -682,5 +689,18 @@ mod tests {
         let files = collect_folder_backup_candidates(&sub, &lock_probe, &ctrl).unwrap();
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].size_bytes, 11);
+    }
+
+    #[test]
+    fn backup_source_guard_blocks_chrome_user_profiles() {
+        assert!(is_protected_backup_source(Path::new(
+            r"C:\Users\Alice\AppData\Local\Google\Chrome\User Data"
+        )));
+        assert!(is_protected_backup_source(Path::new(
+            r"C:\Users\Alice\AppData\Local\Google\Chrome\User Data\Default"
+        )));
+        assert!(is_protected_backup_source(Path::new(
+            "/home/alice/.config/google-chrome"
+        )));
     }
 }

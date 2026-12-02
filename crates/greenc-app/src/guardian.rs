@@ -9,7 +9,10 @@
 //! 6. Live NTFS junction health verification (`RecoveryService::check_junction_health`).
 
 use crate::state::{AppState, WatchdogAlertEvent};
-use greenc_core::config::{default_vault_dir, is_protected_filename, MIN_VAULT_RESERVE_BYTES};
+use greenc_core::config::{
+    default_vault_dir, is_protected_browser_user_data_path, is_protected_filename,
+    MIN_VAULT_RESERVE_BYTES,
+};
 use greenc_core::error::{GreenCError, Result};
 use greenc_core::models::{
     CleanCandidate, DriveQuota, FileManifestItem, QuotaLevel, QuotaRule, RelocationHealthStatus,
@@ -971,7 +974,7 @@ fn collect_rule_files(
         if ctrl.is_cancelled() {
             return Err(GreenCError::Cancelled);
         }
-        if is_zalo_user_content(&dir, rule) {
+        if is_zalo_user_content(&dir, rule) || is_protected_browser_user_data_path(&dir) {
             continue;
         }
         let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -982,6 +985,9 @@ fn collect_rule_files(
                 return Err(GreenCError::Cancelled);
             }
             let path = entry.path();
+            if is_protected_browser_user_data_path(&path) {
+                continue;
+            }
             let Ok(meta) = std::fs::symlink_metadata(&path) else {
                 continue;
             };
@@ -1076,6 +1082,58 @@ mod zalo_rule_tests {
             collect_rule_files(t, &rule, &TaskControl::new(), &mut found, &mut total).unwrap();
         }
         assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].0.ends_with("f_0001"));
+    }
+
+    #[test]
+    fn quota_rules_never_collect_chrome_user_profiles_or_cookies() {
+        let tmp = tempfile::tempdir().unwrap();
+        let files = [
+            "Google/Chrome/User Data/Local State",
+            "Google/Chrome/User Data/Default/Network/Cookies",
+            "Google/Chrome/User Data/Default/Login Data",
+            "Google/Chrome/User Data/Default/Preferences",
+            "Google/Chrome/User Data/Default/Local Storage/leveldb/000003.ldb",
+            "Google/Chrome/User Data/Default/IndexedDB/https_site_0.indexeddb.leveldb/000001.ldb",
+            "Google/Chrome/User Data/Default/Sessions/Session_13370001",
+            "Google/Chrome/User Data/Profile 1/Network/Cookies",
+            "Google/Chrome/User Data/Profile 1/Extensions/abc/bg.js",
+            "Google/Chrome/User Data/Default/Cache/Cache_Data/f_0001",
+        ];
+        for f in files {
+            let p = tmp.path().join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, b"x").unwrap();
+        }
+        let rule = QuotaRule {
+            id: None,
+            app_name: "Google Chrome".to_string(),
+            process_name: "chrome.exe".to_string(),
+            service_name: String::new(),
+            target_paths: vec![
+                tmp.path().join("Google/Chrome/User Data"),
+                tmp.path().join("Google/Chrome/User Data/Default"),
+                tmp.path().join("Google/Chrome/User Data/Default/Cache"),
+            ],
+            max_bytes: 1,
+            watermark_ratio: 0.85,
+            retention_days: 7,
+            min_file_age_seconds: 0,
+            exclude_patterns: vec![],
+            protected_files: vec![],
+            enabled: true,
+            created_at: chrono::Utc::now(),
+        };
+        let mut found = Vec::new();
+        let mut total = 0;
+        for t in &rule.target_paths {
+            collect_rule_files(t, &rule, &TaskControl::new(), &mut found, &mut total).unwrap();
+        }
+        assert_eq!(
+            found.len(),
+            1,
+            "only explicit Cache file allowed: {found:?}"
+        );
         assert!(found[0].0.ends_with("f_0001"));
     }
 }

@@ -11,7 +11,7 @@ use crate::cache_units::is_linux_app_log_file;
 use crate::cache_units::{
     scan_dev_cache_root, CleanUnit, CleanUnitKind, DEFAULT_DEV_CACHE_MIN_AGE_SECS,
 };
-use greenc_core::config::is_protected_filename;
+use greenc_core::config::{is_protected_browser_user_data_path, is_protected_filename};
 use greenc_core::models::CleanCandidate;
 use greenc_core::task::TaskControl;
 use greenc_platform::dev_tools::{BusyToolsStatus, DevToolProbe, NativeDevToolProbe};
@@ -79,7 +79,18 @@ impl PresetProfiles {
                     "History*".to_string(),
                     "Bookmarks*".to_string(),
                     "Preferences*".to_string(),
+                    "Secure Preferences*".to_string(),
+                    "Local State*".to_string(),
                     "Web Data*".to_string(),
+                    "Account Web Data*".to_string(),
+                    "Network Persistent State*".to_string(),
+                    "Trust Tokens*".to_string(),
+                    "TransportSecurity*".to_string(),
+                    "cookies.sqlite*".to_string(),
+                    "logins.json".to_string(),
+                    "key4.db".to_string(),
+                    "places.sqlite*".to_string(),
+                    "sessionstore*".to_string(),
                 ],
             },
             CleanupProfile {
@@ -171,6 +182,18 @@ impl PresetProfiles {
                     "WindowsApps".to_string(),
                     "GreenC".to_string(),
                     "GreenC-Store".to_string(),
+                    "Google".to_string(),
+                    "Chrome".to_string(),
+                    "Chromium".to_string(),
+                    "google-chrome".to_string(),
+                    "Mozilla".to_string(),
+                    "Firefox".to_string(),
+                    "BraveSoftware".to_string(),
+                    "CocCoc".to_string(),
+                    "Opera Software".to_string(),
+                    "Vivaldi".to_string(),
+                    "Edge".to_string(),
+                    "User Data".to_string(),
                 ],
             },
         ]
@@ -576,6 +599,9 @@ impl PresetProfiles {
             if task_control.is_cancelled() {
                 break;
             }
+            if is_protected_browser_user_data_path(dir) {
+                continue;
+            }
             let mut candidates = Vec::new();
             Self::scan_directory_recursive(
                 dir,
@@ -646,6 +672,11 @@ impl PresetProfiles {
                 Some(name) => name,
                 None => continue,
             };
+
+            // Never descend into or collect browser user profiles, cookies, credentials, or sessions
+            if is_protected_browser_user_data_path(&path) {
+                continue;
+            }
 
             // Check if protected by global constants or custom profile excludes
             if is_protected_filename(file_name, Some(&profile.exclude_patterns)) {

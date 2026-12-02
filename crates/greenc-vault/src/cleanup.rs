@@ -7,7 +7,7 @@
 //! - HardLink sibling unlinking for true NTFS physical space reclamation
 //! - Automatic empty parent directory pruning
 
-use greenc_core::config::MIN_VAULT_RESERVE_BYTES;
+use greenc_core::config::{is_protected_browser_user_data_path, MIN_VAULT_RESERVE_BYTES};
 use greenc_core::error::Result;
 use greenc_core::models::FileManifestItem;
 use greenc_platform::handle::{ensure_not_protected_system_path, query_file_identity};
@@ -55,6 +55,15 @@ impl ShellFileOperationApi for StandardFileDeleter {
             });
         }
         ensure_not_protected_system_path(path, "permanent_delete")?;
+        if is_protected_browser_user_data_path(path) {
+            return Err(greenc_core::error::GreenCError::PreconditionBlocked {
+                operation: "permanent_delete".to_string(),
+                reason: format!(
+                    "Refused to delete protected browser profile/cookie path '{}'",
+                    path.display()
+                ),
+            });
+        }
         if meta.is_file() {
             std::fs::remove_file(path)?;
         } else if meta.is_dir() {
@@ -175,6 +184,14 @@ impl<'a> SafeCleaner<'a> {
                     .push((path.clone(), "Skipped protected system path".to_string()));
                 continue;
             }
+            if is_protected_browser_user_data_path(path) {
+                result.skipped_files_count += 1;
+                result.skipped_items.push((
+                    path.clone(),
+                    "Skipped protected browser user profile/cookie path".to_string(),
+                ));
+                continue;
+            }
 
             if let Some(&(snap_size, snap_mtime)) = snapshots.get(path) {
                 let current_size = meta.len();
@@ -210,6 +227,13 @@ impl<'a> SafeCleaner<'a> {
                     result.skipped_items.push((
                         sibling_path.clone(),
                         "Skipped protected system path sibling".to_string(),
+                    ));
+                    continue;
+                }
+                if is_protected_browser_user_data_path(sibling_path) {
+                    result.skipped_items.push((
+                        sibling_path.clone(),
+                        "Skipped protected browser user profile/cookie sibling".to_string(),
                     ));
                     continue;
                 }
@@ -274,7 +298,9 @@ impl<'a> SafeCleaner<'a> {
             if dmeta.file_type().is_symlink() || !dmeta.is_dir() {
                 break;
             }
-            if ensure_not_protected_system_path(dir, "prune_empty_parents").is_err() {
+            if ensure_not_protected_system_path(dir, "prune_empty_parents").is_err()
+                || is_protected_browser_user_data_path(dir)
+            {
                 break;
             }
 

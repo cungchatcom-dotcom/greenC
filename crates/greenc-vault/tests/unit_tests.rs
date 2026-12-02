@@ -264,3 +264,163 @@ fn test_store_staging_skips_appdata_vault_and_uses_non_appdata_home() {
         );
     }
 }
+
+#[test]
+fn browser_profile_scanner_never_collects_chrome_user_profiles_or_cookies() {
+    use greenc_core::task::TaskControl;
+    use greenc_platform::dev_tools::BusyToolsStatus;
+    use greenc_platform::traits::FileLockProbe;
+    use std::path::Path;
+    use std::time::{Duration, SystemTime};
+
+    struct NeverLocked;
+    impl FileLockProbe for NeverLocked {
+        fn is_file_locked(&self, _path: &Path) -> bool {
+            false
+        }
+    }
+
+    let tmp = tempdir().unwrap();
+    let user_data = tmp.path().join("Google").join("Chrome").join("User Data");
+    let protected_files = [
+        "Local State",
+        "Default/Network/Cookies",
+        "Default/Local Storage/leveldb/000003.ldb",
+        "Default/IndexedDB/https_mail.google.com_0.indexeddb.leveldb/000001.ldb",
+        "Default/Sessions/Session_13370001",
+        "Profile 1/Network/Cookies",
+        "Profile 1/Login Data",
+        "Profile 1/Extensions/ext123/bg.js",
+    ];
+    for rel in protected_files {
+        let p = user_data.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, b"user-session-data").unwrap();
+    }
+    let cache_file = user_data
+        .join("Default")
+        .join("Cache")
+        .join("Cache_Data")
+        .join("f_000001");
+    std::fs::create_dir_all(cache_file.parent().unwrap()).unwrap();
+    std::fs::write(&cache_file, b"http-cache-bytes").unwrap();
+
+    let profile = PresetProfiles::get_by_id("browser_cache").unwrap();
+    let future_now = SystemTime::now() + Duration::from_secs(3600);
+    let units = PresetProfiles::scan_profile_dirs_as_units(
+        &profile,
+        &[user_data.clone(), user_data.join("Default").join("Cache")],
+        future_now,
+        &TaskControl::new(),
+        &NeverLocked,
+        &BusyToolsStatus::idle(),
+    );
+
+    let collected: Vec<PathBuf> = units
+        .into_iter()
+        .flat_map(|u| u.files.into_iter().map(|f| f.path))
+        .collect();
+    assert_eq!(
+        collected,
+        vec![cache_file],
+        "scanner must only collect regenerable cache, never Chrome profiles/cookies: {collected:?}"
+    );
+}
+
+#[test]
+fn safe_cleaner_refuses_to_delete_chrome_user_profiles_and_cookies() {
+    use greenc_core::error::Result;
+    use greenc_core::models::DriveInfo;
+    use greenc_platform::traits::{FileLockProbe, Win32VolumeApi};
+    use greenc_vault::cleanup::{
+        CleanupOptions, DeletionMethod, SafeCleaner, ShellFileOperationApi, StandardFileDeleter,
+    };
+    use std::collections::HashMap;
+    use std::path::Path;
+
+    struct NeverLocked;
+    impl FileLockProbe for NeverLocked {
+        fn is_file_locked(&self, _path: &Path) -> bool {
+            false
+        }
+    }
+    struct DummyVol;
+    impl Win32VolumeApi for DummyVol {
+        fn list_drives(&self) -> Result<Vec<DriveInfo>> {
+            Ok(vec![])
+        }
+        fn get_disk_free_space(&self, _root: &Path) -> Result<(u64, u64)> {
+            Ok((100_000_000_000, 50_000_000_000))
+        }
+        fn get_volume_info(&self, _root: &Path) -> Result<(String, String, u32)> {
+            Ok(("C".to_string(), "NTFS".to_string(), 3))
+        }
+    }
+
+    let tmp = tempdir().unwrap();
+    let user_data = tmp.path().join("Google").join("Chrome").join("User Data");
+    let local_state = user_data.join("Local State");
+    let cookies = user_data.join("Default").join("Network").join("Cookies");
+    let ldb = user_data
+        .join("Default")
+        .join("Local Storage")
+        .join("leveldb")
+        .join("000003.ldb");
+    let cache_file = user_data
+        .join("Default")
+        .join("Cache")
+        .join("Cache_Data")
+        .join("f_000001");
+
+    for p in [&local_state, &cookies, &ldb, &cache_file] {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, b"payload").unwrap();
+    }
+
+    // Direct deleter must refuse browser user-profile / cookie files
+    assert!(StandardFileDeleter.permanent_delete(&local_state).is_err());
+    assert!(StandardFileDeleter.permanent_delete(&cookies).is_err());
+    assert!(StandardFileDeleter.permanent_delete(&ldb).is_err());
+
+    let mk_item = |p: &PathBuf| FileManifestItem {
+        id: None,
+        archive_id: None,
+        original_path: p.clone(),
+        rel_arcname: p.file_name().unwrap().to_string_lossy().to_string(),
+        size_bytes: 7,
+        sha256: String::new(),
+        mtime: 0.0,
+        atime: 0.0,
+        hardlink_paths: vec![p.clone()],
+        restored_individually: false,
+    };
+
+    let cleaner = SafeCleaner::new(
+        &NeverLocked,
+        &DummyVol,
+        None,
+        CleanupOptions {
+            deletion_method: DeletionMethod::Permanent,
+            prune_empty_directories: true,
+            ..Default::default()
+        },
+    );
+    let items = vec![
+        mk_item(&local_state),
+        mk_item(&cookies),
+        mk_item(&ldb),
+        mk_item(&cache_file),
+    ];
+    let res = cleaner
+        .unlink_archived_items(&items, &HashMap::new())
+        .unwrap();
+
+    assert_eq!(res.files_deleted, 1);
+    assert!(local_state.exists(), "Local State must remain intact");
+    assert!(cookies.exists(), "Cookies must remain intact");
+    assert!(ldb.exists(), "Local Storage leveldb must remain intact");
+    assert!(
+        !cache_file.exists(),
+        "Regenerable cache file should be cleaned"
+    );
+}

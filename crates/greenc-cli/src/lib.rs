@@ -10,7 +10,10 @@
 
 use chrono::Utc;
 use clap::{Parser, Subcommand};
-use greenc_core::config::{default_vault_dir, sandbox_demo_dir, MIN_VAULT_RESERVE_BYTES};
+use greenc_core::config::{
+    default_vault_dir, is_protected_browser_user_data_path, sandbox_demo_dir,
+    MIN_VAULT_RESERVE_BYTES,
+};
 use greenc_core::error::{GreenCError, Result};
 use greenc_core::models::{
     normalize_drive_root, DriveQuota, FileManifestItem, QuotaRule, RegenerableCacheMode,
@@ -699,6 +702,7 @@ fn execute_inner(cli: Cli, db_path: &Path, ctrl: &Arc<TaskControl>) -> Result<se
             let unlocked: Vec<_> = candidates
                 .into_iter()
                 .filter(|c| !c.is_locked)
+                .filter(|c| !is_protected_browser_user_data_path(&c.path))
                 .filter(|c| {
                     c.profile_id != "package_managers" || !is_forbidden_dev_cache_path(&c.path)
                 })
@@ -1604,9 +1608,13 @@ fn execute_inner(cli: Cli, db_path: &Path, ctrl: &Arc<TaskControl>) -> Result<se
                             .map(|arr| {
                                 arr.iter()
                                     .filter_map(|p| p.as_str().map(PathBuf::from))
+                                    .filter(|p| !is_protected_browser_user_data_path(p))
                                     .collect()
                             })
                             .unwrap_or_default();
+                        if target_paths.is_empty() {
+                            continue;
+                        }
 
                         let rule = QuotaRule {
                             id: None,

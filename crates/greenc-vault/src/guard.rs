@@ -32,7 +32,7 @@ use crate::rollback::safe_remove_vault_artifact;
 use crate::sniff::FormatSniffer;
 use crate::suggest::{suggest_large_build_outputs_with_busy, SuggestOptions};
 use chrono::{DateTime, Utc};
-use greenc_core::config::MIN_VAULT_RESERVE_BYTES;
+use greenc_core::config::{is_protected_browser_user_data_path, MIN_VAULT_RESERVE_BYTES};
 use greenc_core::error::{GreenCError, Result};
 use greenc_core::models::{
     is_same_volume, CleanCandidate, DirectDeleteRecord, DriveQuota, FileManifestItem,
@@ -401,6 +401,13 @@ pub fn scan_drive_units(
         let units =
             PresetProfiles::scan_profile_units_with_busy(pid, ctrl, lock_probe, busy_status);
         for u in units {
+            if is_protected_browser_user_data_path(&u.root_path)
+                || u.files
+                    .iter()
+                    .any(|f| is_protected_browser_user_data_path(&f.path))
+            {
+                continue;
+            }
             if is_same_volume(&u.root_path, drive_root) {
                 out.push(u);
             }
@@ -707,6 +714,15 @@ fn verify_unit_toctou(
 /// Safely removes a file or directory tree WITHOUT following symlinks, crossing devices,
 /// or truncating at arbitrary depth limits (> 32 levels are removed completely).
 fn safe_remove_path_no_follow(root: &Path, expected_dev: Option<u64>) -> Result<(u64, u64)> {
+    if is_protected_browser_user_data_path(root) {
+        return Err(GreenCError::PreconditionBlocked {
+            operation: "direct_delete".to_string(),
+            reason: format!(
+                "Refused to remove protected browser profile/cookie path '{}'",
+                root.display()
+            ),
+        });
+    }
     let meta = std::fs::symlink_metadata(root)?;
     if meta.file_type().is_symlink() {
         return Err(GreenCError::PreconditionBlocked {
@@ -752,7 +768,7 @@ fn safe_remove_path_no_follow(root: &Path, expected_dev: Option<u64>) -> Result<
                 // Never follow symlinked directories or targets.
                 continue;
             }
-            if crosses_device(&em, expected_dev) {
+            if crosses_device(&em, expected_dev) || is_protected_browser_user_data_path(&p) {
                 continue;
             }
             if em.is_dir() {
@@ -1189,7 +1205,7 @@ fn collect_staged_tree_files(
             if em.file_type().is_symlink() {
                 continue;
             }
-            if crosses_device(&em, expected_dev) {
+            if crosses_device(&em, expected_dev) || is_protected_browser_user_data_path(&p) {
                 continue;
             }
             if em.is_dir() {

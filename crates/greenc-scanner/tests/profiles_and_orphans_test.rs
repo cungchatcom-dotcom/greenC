@@ -112,3 +112,29 @@ fn test_orphan_leftover_radar_flags_uninstalled_and_skips_active() {
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].folder_name, "RemovedPhotoEditorPro");
 }
+
+#[test]
+fn test_orphan_radar_never_flags_browser_profile_folders() {
+    let tmp = TempDir::new().unwrap();
+    let config_root = tmp.path().join(".config");
+    let browser_dirs = [
+        config_root.join("google-chrome"),
+        config_root.join("chromium"),
+        config_root.join("BraveSoftware"),
+        config_root.join("CocCoc"),
+        config_root.join("Vivaldi"),
+        config_root.join("Opera Software"),
+    ];
+    let real_orphan = config_root.join("RemovedPhotoEditorPro");
+
+    for dir in browser_dirs.iter().chain(std::iter::once(&real_orphan)) {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("data.bin"), vec![7u8; 64 * 1024]).unwrap();
+    }
+
+    let radar = OrphanLeftoverRadar::new(10 * 1024, 0);
+    let found = radar.scan(&[config_root], &[], &[]);
+
+    assert_eq!(found.len(), 1, "unexpected browser dirs flagged: {found:?}");
+    assert_eq!(found[0].folder_name, "RemovedPhotoEditorPro");
+}

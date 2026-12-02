@@ -7,9 +7,9 @@ use chrono::Utc;
 #[cfg(all(windows, feature = "store"))]
 use greenc_core::config::STORE_STARTUP_TASK_ID;
 use greenc_core::config::{
-    default_vault_dir, sandbox_demo_dir, APP_NAME, AUTHOR, DEFAULT_MIN_FILE_AGE_SECONDS,
-    DEFAULT_RETENTION_DAYS, DEFAULT_WATERMARK_RATIO, IS_STORE_BUILD, MICROSOFT_STORE_UPDATES_URL,
-    MIN_VAULT_RESERVE_BYTES, WEBSITE_LABEL, WEBSITE_URL,
+    default_vault_dir, is_protected_browser_user_data_path, sandbox_demo_dir, APP_NAME, AUTHOR,
+    DEFAULT_MIN_FILE_AGE_SECONDS, DEFAULT_RETENTION_DAYS, DEFAULT_WATERMARK_RATIO, IS_STORE_BUILD,
+    MICROSOFT_STORE_UPDATES_URL, MIN_VAULT_RESERVE_BYTES, WEBSITE_LABEL, WEBSITE_URL,
 };
 use greenc_core::models::{CleanCandidate, QuotaRule};
 use greenc_core::task::TaskControl;
@@ -512,6 +512,14 @@ pub async fn save_quota_rule(
         .collect();
     if target_paths.is_empty() {
         return Err("Cần ít nhất 1 thư mục áp dụng quy tắc".to_string());
+    }
+    for target in &target_paths {
+        if is_protected_browser_user_data_path(target) {
+            return Err(format!(
+                "Không thể tạo quy tắc tự dọn lên hồ sơ/cookie trình duyệt ({}). Hãy chỉ chọn thư mục bộ nhớ đệm (Cache / Code Cache / GPUCache).",
+                target.display()
+            ));
+        }
     }
 
     let max_bytes = rule.max_bytes.max(1024 * 1024); // >= 1 MiB

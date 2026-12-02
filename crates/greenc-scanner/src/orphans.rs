@@ -2,6 +2,7 @@
 //! by uninstalled applications by cross-referencing installed app names, shortcuts, and processes (Task T031).
 
 use crate::walker::walk_directory;
+use greenc_core::config::is_protected_browser_user_data_path;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
@@ -20,7 +21,28 @@ pub const PROTECTED_UMBRELLA_FOLDERS: &[&str] = &[
     "green c",
     "windowsapps",
     "google",
+    "chrome",
+    "chromium",
+    "google-chrome",
+    "google-chrome-beta",
+    "google-chrome-unstable",
     "mozilla",
+    "firefox",
+    "edge",
+    "microsoft-edge",
+    "bravesoftware",
+    "brave-browser",
+    "coccoc",
+    "opera software",
+    "opera",
+    "vivaldi",
+    "arc",
+    "zen",
+    "waterfox",
+    "librewolf",
+    "floorp",
+    "thorium",
+    "yandex",
     "apple",
     "nvidia",
     "nvidia corporation",
@@ -108,7 +130,8 @@ impl OrphanLeftoverRadar {
 
                 let folder_name = entry.file_name().to_string_lossy().to_string();
                 let lower = folder_name.to_lowercase();
-                if protected.contains(lower.as_str()) {
+                if protected.contains(lower.as_str()) || is_protected_browser_user_data_path(&path)
+                {
                     continue;
                 }
 
