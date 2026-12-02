@@ -84,15 +84,17 @@ Theo dõi dung lượng trống ổ C, tốc độ phình dung lượng mỗi ng
 
 ## Tải về
 
-**Cách 1 — winget (khuyên dùng, không bị SmartScreen cảnh báo):**
+**Cách 1 — Microsoft Store / winget (khuyên dùng, đã ký số bởi Microsoft, không bị SmartScreen cảnh báo):**
+
+Cài trực tiếp từ **[Microsoft Store](https://apps.microsoft.com/detail/9PBP3CX1MRQ0)**, hoặc mở Terminal và chạy:
 
 ```powershell
-winget install CungChat.GreenC
+winget install --id 9PBP3CX1MRQ0 --source msstore
 ```
 
-**Cách 2 — bộ cài đặt:** tải `GreenC-Setup-<phiên bản>.exe` (~5,6 MB, cài cho riêng người dùng, không cần quyền Admin) tại **[GitHub Releases](https://github.com/cungchatcom-dotcom/greenC/releases/latest)** hoặc **[https://greenc.cungchat.com](https://greenc.cungchat.com)**.
+**Cách 2 — bộ cài đặt rời:** tải `GreenC-Setup-<phiên bản>.exe` (~5,6 MB, cài cho riêng người dùng, không cần quyền Admin) tại **[GitHub Releases](https://github.com/cungchatcom-dotcom/greenC/releases/latest)** (bộ cài macOS & Linux có sẵn tại **[https://greenc.cungchat.com](https://greenc.cungchat.com)**).
 
-> **Gặp màn hình xanh "Windows protected your PC" (SmartScreen)?** Bộ cài chưa được ký số — việc ký qua SignPath Foundation đang được xét duyệt. SmartScreen cảnh báo với mọi file `.exe` mới chưa ký. Bấm **More info (Thông tin thêm) → Run anyway (Vẫn chạy)**, hoặc cài bằng winget ở trên.
+> **Gặp màn hình xanh "Windows protected your PC" (SmartScreen)?** Bộ cài `.exe` rời chưa được ký số — việc ký qua SignPath Foundation đang được xét duyệt. SmartScreen cảnh báo với mọi file `.exe` mới chưa ký. Bấm **More info (Thông tin thêm) → Run anyway (Vẫn chạy)**, hoặc cài từ Microsoft Store / `winget` ở trên.
 >
 > Kiểm tra file tải về đúng là bản chính thức (so với `SHA256SUMS.txt` trong trang Release):
 >

@@ -84,15 +84,17 @@ Switch instantly across 50 languages, toggle Light/Dark theme, choose your backu
 
 ## Download
 
-**Option 1 — winget (recommended, no SmartScreen prompt):**
+**Option 1 — Microsoft Store / winget (recommended, signed, no SmartScreen prompt):**
+
+Install directly from **[Microsoft Store](https://apps.microsoft.com/detail/9PBP3CX1MRQ0)**, or run in Terminal:
 
 ```powershell
-winget install CungChat.GreenC
+winget install --id 9PBP3CX1MRQ0 --source msstore
 ```
 
-**Option 2 — installer:** download `GreenC-Setup-<version>.exe` (~5.6 MB, per-user, no admin rights) from **[GitHub Releases](https://github.com/cungchatcom-dotcom/greenC/releases/latest)** or **[https://greenc.cungchat.com](https://greenc.cungchat.com)**.
+**Option 2 — standalone installer:** download `GreenC-Setup-<version>.exe` (~5.6 MB, per-user, no admin rights) from **[GitHub Releases](https://github.com/cungchatcom-dotcom/greenC/releases/latest)** (macOS & Linux packages are also available on **[https://greenc.cungchat.com](https://greenc.cungchat.com)**).
 
-> **"Windows protected your PC" (SmartScreen)?** The installer is not code-signed yet — signing through SignPath Foundation is in progress. SmartScreen warns about every new unsigned `.exe`. Click **More info → Run anyway**, or use winget above.
+> **"Windows protected your PC" (SmartScreen)?** The standalone `.exe` installer is not code-signed yet — signing through SignPath Foundation is in progress. SmartScreen warns about every new unsigned `.exe`. Click **More info → Run anyway**, or install from Microsoft Store / `winget` above.
 >
 > Verify the download matches the official build (compare with `SHA256SUMS.txt` in the release):
 >
