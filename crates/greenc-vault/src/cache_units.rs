@@ -94,26 +94,7 @@ impl CleanUnit {
     }
 }
 
-/// Computes `max(mtime, reliable_atime)` for a filesystem metadata record.
-///
-/// `atime` is considered reliable only when `accessed()` succeeds, is strictly after `UNIX_EPOCH`,
-/// and is not implausibly far in the future (`<= now + 300s`). Under Linux `relatime`, reads bump
-/// `atime > mtime`, preventing premature deletion of recently read caches. Under `noatime`,
-/// `atime <= mtime` so this safely falls back to `mtime`.
-pub fn effective_last_used(meta: &std::fs::Metadata, now: SystemTime) -> SystemTime {
-    let mtime = meta.modified().unwrap_or(now);
-    let max_reasonable = now + Duration::from_secs(300);
-    match meta.accessed() {
-        Ok(atime) if atime > SystemTime::UNIX_EPOCH && atime <= max_reasonable => {
-            if atime > mtime {
-                atime
-            } else {
-                mtime
-            }
-        }
-        _ => mtime,
-    }
-}
+pub use greenc_core::cache_heat::effective_last_used;
 
 /// Returns `true` if `file_name` is a strictly forbidden developer cache control/lock entry.
 pub fn is_forbidden_dev_cache_name(file_name: &str) -> bool {
