@@ -12,6 +12,7 @@
 #![deny(unsafe_code)]
 
 pub mod archiver;
+pub mod cache_heat;
 pub mod cache_units;
 pub mod canary;
 pub mod cleanup;
@@ -24,6 +25,10 @@ pub mod suggest;
 pub mod zalo_cleanup;
 
 pub use archiver::{ArchiveOptions, ArchivePhase, ArchiveProgress, ArchiverPipeline};
+pub use cache_heat::{
+    measure_cache_dir_heat, measure_cache_dir_heat_with_limits, DirHeat,
+    DEFAULT_CACHE_HEAT_MAX_DEPTH, DEFAULT_CACHE_HEAT_MAX_ENTRIES,
+};
 pub use cache_units::{
     classify_dev_cache_root, compute_unit_latest_used, effective_last_used,
     is_forbidden_dev_cache_name, is_forbidden_dev_cache_path, is_linux_app_log_file,
