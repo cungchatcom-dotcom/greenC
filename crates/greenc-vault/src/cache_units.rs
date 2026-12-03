@@ -12,19 +12,23 @@
 //!   tool are skipped.
 //! - Symlinks are never traversed; mount-point crossings (`st_dev` changes) are rejected.
 
+use greenc_core::cache_heat::{DEFAULT_COLD_CACHE_MIN_DAYS, DEFAULT_HOT_CACHE_MAX_DAYS};
 use greenc_core::models::CleanCandidate;
 use greenc_core::task::TaskControl;
 use greenc_platform::dev_tools::{BusyToolsStatus, DevTool};
 use greenc_platform::handle::{query_file_identity, Win32FileIdentity};
-use greenc_platform::traits::FileLockProbe;
+use greenc_platform::traits::{FileLockProbe, NativeReparsePointApi, ReparsePointApi};
 use greenc_platform::{detect_atime_reliability, AtimeReliability};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-/// Default minimum idle age for developer cache units: 7 days (604,800 seconds).
-pub const DEFAULT_DEV_CACHE_MIN_AGE_SECS: u64 = 7 * 86_400;
+/// Default minimum idle age for developer cache units (`ColdOnly`): 30 days.
+pub const DEFAULT_DEV_CACHE_MIN_AGE_SECS: u64 = DEFAULT_COLD_CACHE_MIN_DAYS * 86_400;
+
+/// Minimum idle age for developer cache units under `IncludeWarm`: 7 days.
+pub const WARM_DEV_CACHE_MIN_AGE_SECS: u64 = DEFAULT_HOT_CACHE_MAX_DAYS * 86_400;
 
 /// Conservative minimum age (30 days) applied when filesystem `atime` is unreliable (e.g. `noatime`).
 /// Active Gradle versions are skipped completely when `atime` is unreliable.
@@ -419,7 +423,8 @@ pub fn scan_dev_cache_root_with_atime_reliability(
     let Ok(root_meta) = std::fs::symlink_metadata(cache_root) else {
         return Vec::new();
     };
-    if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
+    let reparse = NativeReparsePointApi;
+    if root_meta.file_type().is_symlink() || reparse.is_reparse_point(cache_root) || !root_meta.is_dir() {
         return Vec::new();
     }
     let Some(tool) = classify_dev_cache_root(cache_root) else {

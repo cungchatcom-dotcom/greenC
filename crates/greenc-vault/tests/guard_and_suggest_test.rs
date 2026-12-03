@@ -202,11 +202,11 @@ fn direct_mode_deletes_only_regenerable_dev_cache_and_vaults_non_regenerable_dat
     let home = dir.path().join("home_sim");
     let db = GreenCDb::open(dir.path().join("db.sqlite")).unwrap();
 
-    // 1. Regenerable Gradle transform (10 days old, 2 MiB)
+    // 1. Regenerable Gradle transform (35 days old, 2 MiB)
     let gradle_root = home.join(".gradle/caches");
     let old_t = gradle_root.join("8.11.1/transforms/old_t1/classes.jar");
-    write_aged(&old_t, &vec![0x5Au8; 2 * 1024 * 1024], 10, now);
-    backdate_dir(&gradle_root.join("8.11.1/transforms/old_t1"), 10, now);
+    write_aged(&old_t, &vec![0x5Au8; 2 * 1024 * 1024], 35, now);
+    backdate_dir(&gradle_root.join("8.11.1/transforms/old_t1"), 35, now);
 
     // 2. Non-regenerable app log (10 days old, 2 MiB)
     let state_dir = home.join(".local/state");
@@ -401,10 +401,10 @@ fn toctou_stops_immediately_when_tool_starts_mid_run() {
     let gradle_root = home.join(".gradle/caches");
     let t1 = gradle_root.join("8.11.1/transforms/old_t1/a.jar");
     let t2 = gradle_root.join("8.11.1/transforms/old_t2/b.jar");
-    write_aged(&t1, &vec![1u8; 1024 * 1024], 15, now);
-    write_aged(&t2, &vec![2u8; 1024 * 1024], 10, now);
-    backdate_dir(&gradle_root.join("8.11.1/transforms/old_t1"), 15, now);
-    backdate_dir(&gradle_root.join("8.11.1/transforms/old_t2"), 10, now);
+    write_aged(&t1, &vec![1u8; 1024 * 1024], 40, now);
+    write_aged(&t2, &vec![2u8; 1024 * 1024], 35, now);
+    backdate_dir(&gradle_root.join("8.11.1/transforms/old_t1"), 40, now);
+    backdate_dir(&gradle_root.join("8.11.1/transforms/old_t2"), 35, now);
 
     let units = scan_dev_cache_root(
         &gradle_root,
@@ -591,8 +591,8 @@ fn toctou_skips_unit_if_replaced_with_new_inode_or_touched_before_delete() {
     let gradle_root = home.join(".gradle/caches");
     let unit_dir = gradle_root.join("8.11.1/transforms/replaced_hash");
     let jar = unit_dir.join("lib.jar");
-    write_aged(&jar, &vec![3u8; 256 * 1024], 10, now);
-    backdate_dir(&unit_dir, 10, now);
+    write_aged(&jar, &vec![3u8; 256 * 1024], 35, now);
+    backdate_dir(&unit_dir, 35, now);
 
     // Scan captures old dev/inode identity
     let units = scan_dev_cache_root(
@@ -607,8 +607,8 @@ fn toctou_skips_unit_if_replaced_with_new_inode_or_touched_before_delete() {
 
     // Simulate another process replacing the directory (new inode) or touching it right before delete!
     std::fs::remove_dir_all(&unit_dir).unwrap();
-    write_aged(&jar, &vec![4u8; 256 * 1024], 10, now);
-    backdate_dir(&unit_dir, 10, now);
+    write_aged(&jar, &vec![4u8; 256 * 1024], 35, now);
+    backdate_dir(&unit_dir, 35, now);
     // Also touch mtime to now on a sibling to guarantee fresh timestamp even if filesystem reuses inode
     let fresh_marker = unit_dir.join("fresh.bin");
     std::fs::write(&fresh_marker, b"active").unwrap();
@@ -656,7 +656,7 @@ fn same_drive_vault_skips_incompressible_archives_and_warns_with_cooldown() {
     let home = dir.path().join("home_sim");
     let cargo_root = home.join(".cargo/registry/cache");
     let crate_file = cargo_root.join("index.crates.io-abc/huge-1.0.0.crate");
-    write_aged(&crate_file, &vec![0x77u8; 2 * 1024 * 1024], 14, now);
+    write_aged(&crate_file, &vec![0x77u8; 2 * 1024 * 1024], 35, now);
 
     let vault_dir = home.join("Vault");
     std::fs::create_dir_all(&vault_dir).unwrap();

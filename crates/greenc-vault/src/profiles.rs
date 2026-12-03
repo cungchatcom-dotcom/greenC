@@ -6,10 +6,16 @@
 //! - Exclude pattern filtering against `DEFAULT_PROTECTED_PATTERNS`
 //! - Age-based filtering and exclusive file lock evaluation
 
+use crate::cache_heat::measure_cache_dir_heat;
 #[cfg(all(unix, not(target_os = "macos")))]
 use crate::cache_units::is_linux_app_log_file;
 use crate::cache_units::{
     scan_dev_cache_root, CleanUnit, CleanUnitKind, DEFAULT_DEV_CACHE_MIN_AGE_SECS,
+    WARM_DEV_CACHE_MIN_AGE_SECS,
+};
+use greenc_core::cache_heat::{
+    CacheCleanAgeMode, CacheHeat, CacheHeatPolicy, DEFAULT_COLD_CACHE_MIN_DAYS,
+    DEFAULT_HOT_CACHE_MAX_DAYS,
 };
 use greenc_core::config::{is_protected_browser_user_data_path, is_protected_filename};
 use greenc_core::models::CleanCandidate;
@@ -126,7 +132,7 @@ impl PresetProfiles {
                 id: "package_managers".to_string(),
                 name: "Bộ nhớ đệm Gói Lập trình".to_string(),
                 description:
-                    "Cache npm, pip, cargo, uv, pnpm, gradle (đơn vị nguyên khối >= 7 ngày)"
+                    "Cache npm, pip, cargo, uv, pnpm, gradle (đơn vị nguyên khối ≥ 30 ngày)"
                         .to_string(),
                 category: ProfileCategory::Developer,
                 default_enabled: true,
@@ -479,7 +485,8 @@ impl PresetProfiles {
         paths
     }
 
-    /// Discovers candidate cleanup files for a specified profile.
+    /// Discovers candidate cleanup files for a specified profile under the default
+    /// [`CacheCleanAgeMode::ColdOnly`] policy (`>= 30 days` for gated caches).
     ///
     /// For `package_managers`, this delegates to the atomic developer cache unit scanner using
     /// [`NativeDevToolProbe`], so forbidden lock/journal/metadata files and busy build tools are
@@ -489,27 +496,86 @@ impl PresetProfiles {
         task_control: &TaskControl,
         lock_probe: &dyn FileLockProbe,
     ) -> Vec<CleanCandidate> {
-        let dev_probe = NativeDevToolProbe;
-        Self::scan_profile_candidates_with_probe(profile_id, task_control, lock_probe, &dev_probe)
+        Self::scan_profile_candidates_with_mode(
+            profile_id,
+            CacheCleanAgeMode::ColdOnly,
+            task_control,
+            lock_probe,
+        )
     }
 
-    /// Discovers candidate cleanup files using an injectable [`DevToolProbe`].
+    /// Discovers candidate cleanup files for a specified profile under an explicit
+    /// [`CacheCleanAgeMode`].
+    pub fn scan_profile_candidates_with_mode(
+        profile_id: &str,
+        mode: CacheCleanAgeMode,
+        task_control: &TaskControl,
+        lock_probe: &dyn FileLockProbe,
+    ) -> Vec<CleanCandidate> {
+        let dev_probe = NativeDevToolProbe;
+        Self::scan_profile_candidates_with_probe_and_mode(
+            profile_id,
+            mode,
+            task_control,
+            lock_probe,
+            &dev_probe,
+        )
+    }
+
+    /// Discovers candidate cleanup files using an injectable [`DevToolProbe`] (`ColdOnly`).
     pub fn scan_profile_candidates_with_probe(
         profile_id: &str,
         task_control: &TaskControl,
         lock_probe: &dyn FileLockProbe,
         dev_tool_probe: &dyn DevToolProbe,
     ) -> Vec<CleanCandidate> {
+        Self::scan_profile_candidates_with_probe_and_mode(
+            profile_id,
+            CacheCleanAgeMode::ColdOnly,
+            task_control,
+            lock_probe,
+            dev_tool_probe,
+        )
+    }
+
+    /// Discovers candidate cleanup files using an injectable [`DevToolProbe`] and explicit
+    /// [`CacheCleanAgeMode`].
+    pub fn scan_profile_candidates_with_probe_and_mode(
+        profile_id: &str,
+        mode: CacheCleanAgeMode,
+        task_control: &TaskControl,
+        lock_probe: &dyn FileLockProbe,
+        dev_tool_probe: &dyn DevToolProbe,
+    ) -> Vec<CleanCandidate> {
         let busy = dev_tool_probe.detect_busy_tools();
-        Self::scan_profile_units_with_busy(profile_id, task_control, lock_probe, &busy)
+        Self::scan_profile_units_with_mode(profile_id, mode, task_control, lock_probe, &busy)
             .into_iter()
             .flat_map(|u| u.files)
             .collect()
     }
 
-    /// Discovers atomic [`CleanUnit`] entries for a specified profile given pre-probed busy tools.
+    /// Discovers atomic [`CleanUnit`] entries for a specified profile given pre-probed busy tools
+    /// using the default [`CacheCleanAgeMode::ColdOnly`] policy.
     pub fn scan_profile_units_with_busy(
         profile_id: &str,
+        task_control: &TaskControl,
+        lock_probe: &dyn FileLockProbe,
+        busy_status: &BusyToolsStatus,
+    ) -> Vec<CleanUnit> {
+        Self::scan_profile_units_with_mode(
+            profile_id,
+            CacheCleanAgeMode::ColdOnly,
+            task_control,
+            lock_probe,
+            busy_status,
+        )
+    }
+
+    /// Discovers atomic [`CleanUnit`] entries for a specified profile with an explicit
+    /// [`CacheCleanAgeMode`] and pre-probed busy tools.
+    pub fn scan_profile_units_with_mode(
+        profile_id: &str,
+        mode: CacheCleanAgeMode,
         task_control: &TaskControl,
         lock_probe: &dyn FileLockProbe,
         busy_status: &BusyToolsStatus,
@@ -521,10 +587,11 @@ impl PresetProfiles {
 
         let target_dirs = Self::resolve_profile_paths(profile_id);
         let now = SystemTime::now();
-        let mut units = Self::scan_profile_dirs_as_units(
+        let mut units = Self::scan_profile_dirs_as_units_with_mode(
             &profile,
             &target_dirs,
             now,
+            mode,
             task_control,
             lock_probe,
             busy_status,
@@ -547,11 +614,19 @@ impl PresetProfiles {
                 now,
                 ..Default::default()
             };
+            let zalo_cache_min_age = match mode {
+                CacheCleanAgeMode::IncludeWarm => {
+                    Duration::from_secs(DEFAULT_HOT_CACHE_MAX_DAYS * 86_400)
+                }
+                CacheCleanAgeMode::ColdOnly | CacheCleanAgeMode::EmergencyAll => {
+                    Duration::from_secs(DEFAULT_COLD_CACHE_MIN_DAYS * 86_400)
+                }
+            };
             if let Some(disc) = greenc_scanner::zalo::discover_zalo_installation(&zalo_opts) {
                 let scan = crate::zalo_cleanup::scan_zalo_cleanup_units(
                     &disc,
                     now,
-                    Duration::from_secs(greenc_scanner::zalo::ZALO_CACHE_MIN_AGE_SECS),
+                    zalo_cache_min_age,
                     Duration::from_secs(greenc_scanner::zalo::ZALO_OLD_VERSION_MIN_AGE_SECS),
                     lock_probe,
                     zalo_running,
@@ -564,7 +639,8 @@ impl PresetProfiles {
         units
     }
 
-    /// Scans explicit `target_dirs` for a given `profile` into atomic [`CleanUnit`] entries.
+    /// Scans explicit `target_dirs` for a given `profile` into atomic [`CleanUnit`] entries
+    /// under the default [`CacheCleanAgeMode::ColdOnly`] policy.
     /// Exposed for deterministic tempdir testing without mutating `HOME`.
     pub fn scan_profile_dirs_as_units(
         profile: &CleanupProfile,
@@ -574,9 +650,37 @@ impl PresetProfiles {
         lock_probe: &dyn FileLockProbe,
         busy_status: &BusyToolsStatus,
     ) -> Vec<CleanUnit> {
+        Self::scan_profile_dirs_as_units_with_mode(
+            profile,
+            target_dirs,
+            now,
+            CacheCleanAgeMode::ColdOnly,
+            task_control,
+            lock_probe,
+            busy_status,
+        )
+    }
+
+    /// Scans explicit `target_dirs` for a given `profile` into atomic [`CleanUnit`] entries
+    /// under an explicit [`CacheCleanAgeMode`].
+    pub fn scan_profile_dirs_as_units_with_mode(
+        profile: &CleanupProfile,
+        target_dirs: &[PathBuf],
+        now: SystemTime,
+        mode: CacheCleanAgeMode,
+        task_control: &TaskControl,
+        lock_probe: &dyn FileLockProbe,
+        busy_status: &BusyToolsStatus,
+    ) -> Vec<CleanUnit> {
         let min_age = Duration::from_secs(profile.min_file_age_seconds);
 
         if profile.id == "package_managers" {
+            let dev_min_age = match mode {
+                CacheCleanAgeMode::IncludeWarm => Duration::from_secs(WARM_DEV_CACHE_MIN_AGE_SECS),
+                CacheCleanAgeMode::ColdOnly | CacheCleanAgeMode::EmergencyAll => {
+                    Duration::from_secs(DEFAULT_DEV_CACHE_MIN_AGE_SECS)
+                }
+            };
             let mut units = Vec::new();
             for dir in target_dirs {
                 if task_control.is_cancelled() {
@@ -584,7 +688,7 @@ impl PresetProfiles {
                 }
                 units.extend(scan_dev_cache_root(
                     dir,
-                    min_age,
+                    dev_min_age,
                     now,
                     busy_status,
                     lock_probe,
@@ -594,6 +698,9 @@ impl PresetProfiles {
             return units;
         }
 
+        let is_heat_gated = profile.id == "browser_cache" || profile.id == "chat_media";
+        let heat_policy = CacheHeatPolicy::default();
+
         let mut units = Vec::new();
         for dir in target_dirs {
             if task_control.is_cancelled() {
@@ -601,6 +708,23 @@ impl PresetProfiles {
             }
             if is_protected_browser_user_data_path(dir) {
                 continue;
+            }
+            if is_heat_gated {
+                let dir_heat = measure_cache_dir_heat(dir, &heat_policy, now, task_control);
+                if dir_heat.is_link {
+                    continue;
+                }
+                let heat_allowed = match mode {
+                    CacheCleanAgeMode::IncludeWarm => {
+                        matches!(dir_heat.heat, CacheHeat::Cold | CacheHeat::Warm)
+                    }
+                    CacheCleanAgeMode::ColdOnly | CacheCleanAgeMode::EmergencyAll => {
+                        dir_heat.heat == CacheHeat::Cold
+                    }
+                };
+                if !heat_allowed {
+                    continue;
+                }
             }
             let mut candidates = Vec::new();
             Self::scan_directory_recursive(

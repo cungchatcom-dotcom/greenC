@@ -306,7 +306,7 @@ fn browser_profile_scanner_never_collects_chrome_user_profiles_or_cookies() {
     std::fs::write(&cache_file, b"http-cache-bytes").unwrap();
 
     let profile = PresetProfiles::get_by_id("browser_cache").unwrap();
-    let future_now = SystemTime::now() + Duration::from_secs(3600);
+    let future_now = SystemTime::now() + Duration::from_secs(35 * 86_400);
     let units = PresetProfiles::scan_profile_dirs_as_units(
         &profile,
         &[user_data.clone(), user_data.join("Default").join("Cache")],

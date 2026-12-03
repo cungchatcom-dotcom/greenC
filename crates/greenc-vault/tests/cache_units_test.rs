@@ -49,28 +49,28 @@ fn write_aged_file(path: &Path, bytes: &[u8], mtime: SystemTime, atime: SystemTi
 /// Builds a realistic fake `~/.gradle/caches` tree mirroring the 2026-11-24 incident.
 fn build_fake_gradle_tree(root: &Path, now: SystemTime) -> std::path::PathBuf {
     let caches = root.join(".gradle").join("caches");
-    let ten_days_ago = now - Duration::from_secs(10 * 86_400);
-    let twenty_days_ago = now - Duration::from_secs(20 * 86_400);
+    let stale_age = now - Duration::from_secs(35 * 86_400);
+    let very_stale_age = now - Duration::from_secs(45 * 86_400);
     let one_day_ago = now - Duration::from_secs(86_400);
 
     // Active/latest version 8.11.1
     write_aged_file(
         &caches.join("8.11.1/transforms/old_hash_01/transformed/classes.jar"),
         &vec![1u8; 4096],
-        ten_days_ago,
-        ten_days_ago,
+        stale_age,
+        stale_age,
     );
     write_aged_file(
         &caches.join("8.11.1/transforms/old_hash_01/metadata.bin"),
         &vec![2u8; 512],
-        ten_days_ago,
-        ten_days_ago,
+        stale_age,
+        stale_age,
     );
-    // Transform whose mtime is 10d old, but atime is 1d old (recently read!) -> must be protected!
+    // Transform whose mtime is 35d old, but atime is 1d old (recently read!) -> must be protected!
     write_aged_file(
         &caches.join("8.11.1/transforms/recently_read_hash/classes.jar"),
         &vec![3u8; 4096],
-        ten_days_ago,
+        stale_age,
         one_day_ago,
     );
     // Fresh transform (1d old) -> must be protected!
@@ -84,76 +84,76 @@ fn build_fake_gradle_tree(root: &Path, now: SystemTime) -> std::path::PathBuf {
     write_aged_file(
         &caches.join("8.11.1/transforms/transforms.lock"),
         b"lock",
-        twenty_days_ago,
-        twenty_days_ago,
+        very_stale_age,
+        very_stale_age,
     );
     write_aged_file(
         &caches.join("8.11.1/fileHashes/fileHashes.bin"),
         b"hashes",
-        twenty_days_ago,
-        twenty_days_ago,
+        very_stale_age,
+        very_stale_age,
     );
     write_aged_file(
         &caches.join("8.11.1/kotlin-dsl/scripts.jar"),
         b"dsl",
-        twenty_days_ago,
-        twenty_days_ago,
+        very_stale_age,
+        very_stale_age,
     );
     write_aged_file(
         &caches.join("8.11.1/gc.properties"),
         b"gc",
-        twenty_days_ago,
-        twenty_days_ago,
+        very_stale_age,
+        very_stale_age,
     );
     write_aged_file(
         &caches.join("journal-1/journal-1.lock"),
         b"jlock",
-        twenty_days_ago,
-        twenty_days_ago,
+        very_stale_age,
+        very_stale_age,
     );
     write_aged_file(
         &caches.join("journal-1/file-access.bin"),
         b"access",
-        twenty_days_ago,
-        twenty_days_ago,
+        very_stale_age,
+        very_stale_age,
     );
     write_aged_file(
         &caches.join("modules-2/metadata-2.106/descriptors.bin"),
         b"meta",
-        twenty_days_ago,
-        twenty_days_ago,
+        very_stale_age,
+        very_stale_age,
     );
     write_aged_file(
         &caches.join("modules-2/file-access.bin"),
         b"maccess",
-        twenty_days_ago,
-        twenty_days_ago,
+        very_stale_age,
+        very_stale_age,
     );
     write_aged_file(
         &caches.join("modules-2/modules-2.lock"),
         b"mlock",
-        twenty_days_ago,
-        twenty_days_ago,
+        very_stale_age,
+        very_stale_age,
     );
     write_aged_file(
         &caches.join("CACHEDIR.TAG"),
         b"Signature: 8a477f597d28d172789f06886806bc55",
-        twenty_days_ago,
-        twenty_days_ago,
+        very_stale_age,
+        very_stale_age,
     );
     write_aged_file(
         &caches.join("gc.properties"),
         b"gc",
-        twenty_days_ago,
-        twenty_days_ago,
+        very_stale_age,
+        very_stale_age,
     );
 
-    // Obsolete older Gradle version 7.6 (20 days old, no control locks inside)
+    // Obsolete older Gradle version 7.6 (45 days old, no control locks inside)
     write_aged_file(
         &caches.join("7.6/transforms/legacy_hash/lib.jar"),
         &vec![9u8; 8192],
-        twenty_days_ago,
-        twenty_days_ago,
+        very_stale_age,
+        very_stale_age,
     );
 
     // Backdate directory mtimes/atimes for old_hash_01 and 7.6 so dir metadata matches files.
@@ -165,7 +165,7 @@ fn build_fake_gradle_tree(root: &Path, now: SystemTime) -> std::path::PathBuf {
         "7.6/transforms",
         "7.6",
     ] {
-        backdate_dir_to(&caches.join(rel), twenty_days_ago);
+        backdate_dir_to(&caches.join(rel), very_stale_age);
     }
 
     caches
@@ -262,7 +262,7 @@ fn gradle_idle_selects_only_atomic_stale_units_and_never_forbidden_control_files
 fn npm_cacache_selects_via_index_and_protects_shared_blobs_and_tmp() {
     let dir = tempdir().unwrap();
     let now = SystemTime::now();
-    let ten_days_ago = now - Duration::from_secs(10 * 86_400);
+    let stale_age = now - Duration::from_secs(35 * 86_400);
     let one_day_ago = now - Duration::from_secs(86_400);
 
     let cacache = dir.path().join(".npm").join("_cacache");
@@ -270,13 +270,8 @@ fn npm_cacache_selects_via_index_and_protects_shared_blobs_and_tmp() {
     // Base64 of 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff -> "qrvM3e7/" -> hex "aabbccddeeff"
     let exclusive_blob = cacache.join("content-v2/sha512/01/02/03040506");
     let shared_blob = cacache.join("content-v2/sha512/aa/bb/ccddeeff");
-    write_aged_file(
-        &exclusive_blob,
-        &vec![5u8; 2048],
-        ten_days_ago,
-        ten_days_ago,
-    );
-    write_aged_file(&shared_blob, &vec![6u8; 4096], ten_days_ago, ten_days_ago);
+    write_aged_file(&exclusive_blob, &vec![5u8; 2048], stale_age, stale_age);
+    write_aged_file(&shared_blob, &vec![6u8; 4096], stale_age, stale_age);
 
     // Old index referencing exclusive_blob AND shared_blob
     let old_idx = cacache.join("index-v5/11/22/old_entry");
@@ -284,12 +279,7 @@ fn npm_cacache_selects_via_index_and_protects_shared_blobs_and_tmp() {
         "deadbeef\t{\"key\":\"pkg-old\",\"integrity\":\"sha512-AQIDBAUG\"}\n",
         "deadbee0\t{\"key\":\"pkg-shared\",\"integrity\":\"sha512-qrvM3e7/\"}\n"
     );
-    write_aged_file(
-        &old_idx,
-        old_idx_body.as_bytes(),
-        ten_days_ago,
-        ten_days_ago,
-    );
+    write_aged_file(&old_idx, old_idx_body.as_bytes(), stale_age, stale_age);
 
     // Fresh index also referencing shared_blob
     let fresh_idx = cacache.join("index-v5/33/44/fresh_entry");
@@ -303,7 +293,7 @@ fn npm_cacache_selects_via_index_and_protects_shared_blobs_and_tmp() {
 
     // Forbidden `_cacache/tmp` file (even if old!) must NEVER be touched
     let tmp_file = cacache.join("tmp/inflight_download");
-    write_aged_file(&tmp_file, b"inflight", ten_days_ago, ten_days_ago);
+    write_aged_file(&tmp_file, b"inflight", stale_age, stale_age);
 
     let units = scan_dev_cache_root(
         &cacache,
@@ -335,19 +325,19 @@ fn npm_cacache_selects_via_index_and_protects_shared_blobs_and_tmp() {
 fn cargo_cache_selects_old_crates_and_skips_when_cargo_busy() {
     let dir = tempdir().unwrap();
     let now = SystemTime::now();
-    let ten_days_ago = now - Duration::from_secs(10 * 86_400);
+    let stale_age = now - Duration::from_secs(35 * 86_400);
     let cargo_cache = dir.path().join(".cargo/registry/cache/index.crates.io-abc");
     write_aged_file(
         &cargo_cache.join("serde-1.0.0.crate"),
         &vec![7u8; 4096],
-        ten_days_ago,
-        ten_days_ago,
+        stale_age,
+        stale_age,
     );
     write_aged_file(
         &cargo_cache.join(".package-cache"),
         b"lock",
-        ten_days_ago,
-        ten_days_ago,
+        stale_age,
+        stale_age,
     );
 
     let root = dir.path().join(".cargo/registry/cache");

@@ -15,7 +15,7 @@ use greenc_platform::{detect_atime_reliability_from_proc_mounts, AtimeReliabilit
 use greenc_storage::db::GreenCDb;
 use greenc_vault::cache_units::{
     compute_unit_latest_used, scan_dev_cache_root, scan_dev_cache_root_with_atime_reliability,
-    CleanUnit, CleanUnitKind, DEFAULT_DEV_CACHE_MIN_AGE_SECS,
+    CleanUnit, CleanUnitKind, DEFAULT_DEV_CACHE_MIN_AGE_SECS, WARM_DEV_CACHE_MIN_AGE_SECS,
 };
 use greenc_vault::guard::{
     enforce_drive_quota_units, recover_staging_dir_with_options, GuardRunOptions,
@@ -198,10 +198,10 @@ fn item1_vault_mode_moves_gradle_transform_atomically_never_leaves_partial_or_em
     let classes_jar = unit_dir.join("transformed/classes.jar");
     let meta_bytes = vec![b'M'; 64 * 1024];
     let jar_bytes = vec![b'J'; 512 * 1024];
-    write_aged(&meta_bin, &meta_bytes, 10, now);
-    write_aged(&classes_jar, &jar_bytes, 10, now);
-    backdate_dir(&unit_dir.join("transformed"), 10, now);
-    backdate_dir(&unit_dir, 10, now);
+    write_aged(&meta_bin, &meta_bytes, 35, now);
+    write_aged(&classes_jar, &jar_bytes, 35, now);
+    backdate_dir(&unit_dir.join("transformed"), 35, now);
+    backdate_dir(&unit_dir, 35, now);
 
     let vault_dir = home.join("Vault");
     std::fs::create_dir_all(&vault_dir).unwrap();
@@ -464,11 +464,11 @@ fn item1_npm_multifile_never_deletes_content_if_index_removal_fails() {
         let content_blob = cacache.join("content-v2/sha512/01/02/03040506");
         let idx_dir = cacache.join("index-v5/11/22");
         let idx_file = idx_dir.join("old_entry");
-        write_aged(&content_blob, &vec![b'C'; 128 * 1024], 10, now);
+        write_aged(&content_blob, &vec![b'C'; 128 * 1024], 35, now);
         write_aged(
             &idx_file,
             b"deadbeef\t{\"key\":\"pkg\",\"integrity\":\"sha512-AQIDBAUG\"}\n",
-            10,
+            35,
             now,
         );
 
@@ -547,7 +547,7 @@ fn item2_unknown_or_tool_started_mid_archive_deletes_orphan_vault_and_reports_un
         let home = dir.path().join("home_sim");
         let pip_root = home.join(".cache/pip");
         let pip_file = pip_root.join("http-v2/ab/cd/cached_response.txt");
-        write_aged(&pip_file, &vec![b'P'; 512 * 1024], 10, now);
+        write_aged(&pip_file, &vec![b'P'; 512 * 1024], 35, now);
 
         let vault_dir = home.join("Vault");
         std::fs::create_dir_all(&vault_dir).unwrap();
@@ -644,7 +644,7 @@ fn item2_partial_unlink_keeps_only_removed_units_in_vault_zip_manifest_and_db() 
 
     let pip_root = home.join(".cache/pip");
     let pip_file = pip_root.join("http-v2/ab/cd/cached_response.txt");
-    write_aged(&pip_file, &vec![b'P'; 256 * 1024], 10, now);
+    write_aged(&pip_file, &vec![b'P'; 256 * 1024], 35, now);
 
     let state_dir = home.join(".local/state");
     let log_file = state_dir.join("svc/old.log");
@@ -807,7 +807,7 @@ fn item3_partial_progress_and_busy_deferral_do_not_escalate_cooldown() {
     let cargo_root = home.join(".cargo/registry/cache");
     let c1 = cargo_root.join("idx/a-1.0.0.crate");
     let c2 = cargo_root.join("idx/b-1.0.0.crate");
-    write_aged(&c1, &vec![1u8; 2 * 1024 * 1024], 10, now);
+    write_aged(&c1, &vec![1u8; 2 * 1024 * 1024], 35, now);
     let vol_p1 = DirAccountingVolumeApi::new(home.clone(), total, free_before);
     let units1 = scan_dev_cache_root(
         &cargo_root,
@@ -838,7 +838,7 @@ fn item3_partial_progress_and_busy_deferral_do_not_escalate_cooldown() {
     assert_eq!(rp1.cooldown_until, Some(tp1 + ChronoDuration::minutes(30)));
     assert_eq!(rp1.consecutive_ineffective, 0, "{:?}", rp1.reasons);
 
-    write_aged(&c2, &vec![2u8; 2 * 1024 * 1024], 10, now);
+    write_aged(&c2, &vec![2u8; 2 * 1024 * 1024], 35, now);
     let vol_p2 = DirAccountingVolumeApi::new(home.clone(), total, free_before);
     let units2 = scan_dev_cache_root(
         &cargo_root,
@@ -941,7 +941,7 @@ fn item4_noatime_protects_active_gradle_version_and_enforces_30d_threshold() {
 
     let noatime_units = scan_dev_cache_root_with_atime_reliability(
         &gradle_root,
-        Duration::from_secs(DEFAULT_DEV_CACHE_MIN_AGE_SECS),
+        Duration::from_secs(WARM_DEV_CACHE_MIN_AGE_SECS),
         now,
         &BusyToolsStatus::idle(),
         &MockFileLockProbe::new(),
@@ -959,10 +959,10 @@ fn item4_noatime_protects_active_gradle_version_and_enforces_30d_threshold() {
     );
     assert!(noatime_units[0].root_path.ends_with("7.5"));
 
-    // Contrast: on reliable atime (relatime), 15d & 45d active transforms + 7.6 + 7.5 are all eligible.
+    // Contrast: on reliable atime (relatime) with 7d warm threshold, 15d & 45d active transforms + 7.6 + 7.5 are all eligible.
     let reliable_units = scan_dev_cache_root_with_atime_reliability(
         &gradle_root,
-        Duration::from_secs(DEFAULT_DEV_CACHE_MIN_AGE_SECS),
+        Duration::from_secs(WARM_DEV_CACHE_MIN_AGE_SECS),
         now,
         &BusyToolsStatus::idle(),
         &MockFileLockProbe::new(),
@@ -971,13 +971,13 @@ fn item4_noatime_protects_active_gradle_version_and_enforces_30d_threshold() {
     );
     assert_eq!(reliable_units.len(), 4);
 
-    // Cargo crate under `noatime`: 15d skipped, 35d selected!
+    // Cargo crate under `noatime`: even with 7d min_age, 15d is skipped and 35d is selected!
     let cargo_root = dir.path().join(".cargo/registry/cache");
     write_aged(&cargo_root.join("idx/mid-1.0.0.crate"), b"15d", 15, now);
     write_aged(&cargo_root.join("idx/old-1.0.0.crate"), b"35d", 35, now);
     let cargo_noatime = scan_dev_cache_root_with_atime_reliability(
         &cargo_root,
-        Duration::from_secs(DEFAULT_DEV_CACHE_MIN_AGE_SECS),
+        Duration::from_secs(WARM_DEV_CACHE_MIN_AGE_SECS),
         now,
         &BusyToolsStatus::idle(),
         &MockFileLockProbe::new(),
@@ -998,7 +998,7 @@ fn item5_busy_tools_probe_is_cached_for_bulk_file_units() {
     let cargo_root = home.join(".cargo/registry/cache");
     for i in 0..50 {
         let p = cargo_root.join(format!("idx/crate_{i:03}-1.0.0.crate"));
-        write_aged(&p, &vec![b'X'; 8 * 1024], 10, now);
+        write_aged(&p, &vec![b'X'; 8 * 1024], 35, now);
     }
 
     let units = scan_dev_cache_root(
@@ -1058,12 +1058,12 @@ fn item5_directory_unit_checks_busy_tools_fresh_right_before_rename() {
     let gradle_root = home.join(".gradle/caches");
     let d1 = gradle_root.join("8.11.1/transforms/dir_1");
     let d2 = gradle_root.join("8.11.1/transforms/dir_2");
-    write_aged(&d1.join("metadata.bin"), &vec![1u8; 32 * 1024], 15, now);
-    write_aged(&d1.join("a.jar"), &vec![1u8; 32 * 1024], 15, now);
-    write_aged(&d2.join("metadata.bin"), &vec![2u8; 32 * 1024], 10, now);
-    write_aged(&d2.join("b.jar"), &vec![2u8; 32 * 1024], 10, now);
-    backdate_dir(&d1, 15, now);
-    backdate_dir(&d2, 10, now);
+    write_aged(&d1.join("metadata.bin"), &vec![1u8; 32 * 1024], 40, now);
+    write_aged(&d1.join("a.jar"), &vec![1u8; 32 * 1024], 40, now);
+    write_aged(&d2.join("metadata.bin"), &vec![2u8; 32 * 1024], 35, now);
+    write_aged(&d2.join("b.jar"), &vec![2u8; 32 * 1024], 35, now);
+    backdate_dir(&d1, 40, now);
+    backdate_dir(&d2, 35, now);
 
     let units = scan_dev_cache_root(
         &gradle_root,
@@ -1142,7 +1142,7 @@ fn item5_vault_mode_scales_linearly_with_hashmap_and_cached_probe() {
         write_aged(
             &p,
             b"compressible_pip_response_payload_repeat_repeat",
-            10,
+            35,
             now,
         );
     }

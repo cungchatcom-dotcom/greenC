@@ -605,7 +605,7 @@ fn gc_guard3_item2_never_uses_drive_root_or_world_writable_ancestor_and_skips_wi
     let unit_dir = gradle_root.join("8.11.1/transforms/old_hash_item2");
     std::fs::create_dir_all(&unit_dir).unwrap();
     let now = SystemTime::now();
-    let old = now - Duration::from_secs(10 * 86_400);
+    let old = now - Duration::from_secs(35 * 86_400);
     let meta_bin = unit_dir.join("metadata.bin");
     std::fs::write(&meta_bin, vec![b'X'; 64 * 1024]).unwrap();
     let f = std::fs::OpenOptions::new()

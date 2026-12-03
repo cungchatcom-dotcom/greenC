@@ -34,6 +34,7 @@ pub use cache_units::{
     is_forbidden_dev_cache_name, is_forbidden_dev_cache_path, is_linux_app_log_file,
     parse_gradle_version, scan_dev_cache_root, scan_dev_cache_root_with_atime_reliability,
     CleanUnit, CleanUnitKind, DEFAULT_DEV_CACHE_MIN_AGE_SECS, NOATIME_FALLBACK_MIN_AGE_SECS,
+    WARM_DEV_CACHE_MIN_AGE_SECS,
 };
 pub use canary::{CanaryProbeResult, CanarySentinel, CanaryVerifier};
 pub use cleanup::{
