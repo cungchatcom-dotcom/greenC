@@ -827,5 +827,6 @@
   "Chuyển sang ổ {drive}: ({size})": "Chuyển sang ổ {drive}: ({size})",
   "Đang chuyển cache ấm sang ổ phụ...": "Đang chuyển cache ấm sang ổ phụ...",
   "Đã chuyển cache ấm sang ổ {drive}:": "Đã chuyển cache ấm sang ổ {drive}:",
-  "Đã giải phóng {size}. Có thể hoàn tác 1 chạm trong mục Khôi phục / Di chuyển.": "Đã giải phóng {size}. Có thể hoàn tác 1 chạm trong mục Khôi phục / Di chuyển."
+  "Đã giải phóng {size}. Có thể hoàn tác 1 chạm trong mục Khôi phục / Di chuyển.": "Đã giải phóng {size}. Có thể hoàn tác 1 chạm trong mục Khôi phục / Di chuyển.",
+  "Đã thu hồi": "Đã thu hồi"
 }

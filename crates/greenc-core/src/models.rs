@@ -293,6 +293,7 @@ pub enum RelocationStatus {
     Failed,
     Undone,
     NeedsReview,
+    Retired,
 }
 
 impl RelocationStatus {
@@ -303,6 +304,7 @@ impl RelocationStatus {
             Self::Failed => "failed",
             Self::Undone => "undone",
             Self::NeedsReview => "needs_review",
+            Self::Retired => "retired",
         }
     }
 
@@ -312,6 +314,7 @@ impl RelocationStatus {
             "failed" => Self::Failed,
             "undone" => Self::Undone,
             "needs_review" => Self::NeedsReview,
+            "retired" => Self::Retired,
             _ => Self::Done,
         }
     }
@@ -916,5 +919,22 @@ mod drive_quota_tests {
 
         q.backup_dir = Some(PathBuf::from("/nonexistent_mnt/disk2/bk"));
         assert!(q.validate_backup().is_ok());
+    }
+
+    #[test]
+    fn relocation_status_retired_round_trip_and_from_str_loose() {
+        assert_eq!(RelocationStatus::Retired.as_str(), "retired");
+        assert_eq!(
+            RelocationStatus::from_str_loose("retired"),
+            RelocationStatus::Retired
+        );
+        assert_eq!(
+            RelocationStatus::from_str_loose("  RETIRED  "),
+            RelocationStatus::Retired
+        );
+        let json = serde_json::to_string(&RelocationStatus::Retired).unwrap();
+        assert_eq!(json, "\"retired\"");
+        let parsed: RelocationStatus = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed, RelocationStatus::Retired);
     }
 }

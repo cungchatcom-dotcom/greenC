@@ -773,7 +773,17 @@
                   {rec.target_path}
                 </td>
                 <td class="py-3 px-3">
-                  {#if rec.health_status === 'healthy'}
+                  {#if rec.status === 'retired'}
+                    <span class="inline-flex items-center gap-1 text-xs text-secondary font-medium">
+                      <CheckCircle2 class="h-3.5 w-3.5" />
+                      {t('Đã thu hồi')}
+                    </span>
+                  {:else if rec.status === 'undone'}
+                    <span class="inline-flex items-center gap-1 text-xs text-secondary font-medium">
+                      <CheckCircle2 class="h-3.5 w-3.5" />
+                      {t('Đã đưa về ổ C:')}
+                    </span>
+                  {:else if rec.health_status === 'healthy'}
                     <span class="inline-flex items-center gap-1 text-xs text-emerald-600 dark:text-emerald-400 font-medium">
                       <CheckCircle2 class="h-3.5 w-3.5" />
                       {t('Hoạt động bình thường')}
@@ -792,7 +802,7 @@
                 </td>
                 <td class="py-3 px-3 text-right">
                   <div class="flex items-center justify-end gap-2 flex-wrap">
-                    {#if rec.health_status !== 'healthy' && rec.strategy === 'junction' && rec.id}
+                    {#if (rec.status === 'done' || rec.status === 'needs_review') && rec.health_status !== 'healthy' && rec.strategy === 'junction' && rec.id}
                       {#if repairingId === rec.id}
                         <input
                           type="text"
@@ -822,7 +832,7 @@
                       {/if}
                     {/if}
 
-                    {#if rec.id && rec.strategy !== 'guided' && rec.status !== 'undone'}
+                    {#if rec.id && rec.strategy !== 'guided' && rec.status === 'done'}
                       {#if confirmUndoId === rec.id}
                         <button
                           type="button"

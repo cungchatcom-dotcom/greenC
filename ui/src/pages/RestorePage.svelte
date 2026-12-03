@@ -154,7 +154,9 @@
               ? t('Đã chuyển sang ổ dự phòng')
               : rec.status === 'undone'
                 ? t('Đã đưa về ổ C:')
-                : rec.status,
+                : rec.status === 'retired'
+                  ? t('Đã thu hồi')
+                  : rec.status,
             detail: rec.target_path,
             relocation: rec,
           });

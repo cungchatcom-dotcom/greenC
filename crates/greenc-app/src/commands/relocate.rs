@@ -637,7 +637,9 @@ pub async fn list_relocation_history(
             .zip(healths)
             .map(|(r, h)| {
                 if let Some(id) = r.id {
-                    let _ = state_inner.db.update_relocation_health(id, h.as_str());
+                    if r.status == greenc_core::models::RelocationStatus::Done {
+                        let _ = state_inner.db.update_relocation_health(id, h.as_str());
+                    }
                 }
 
                 RelocationResultDto {

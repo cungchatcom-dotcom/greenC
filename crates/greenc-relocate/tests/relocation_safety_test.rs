@@ -865,3 +865,49 @@ fn warm_cache_relocate_persists_app_id_and_default_target_and_supports_undo() {
     assert_eq!(undone.status, RelocationStatus::Undone);
     assert_eq!(fs::read(source.join("data_0")).unwrap(), b"cached-payload");
 }
+
+#[test]
+fn retired_relocation_excluded_from_done_list_health_check_and_undo() {
+    let e = env();
+    let retired_id = e.record(RelocationStatus::Retired);
+    let done_id = e.record(RelocationStatus::Done);
+
+    // `list_relocations(Some("done"))` must exclude retired rows.
+    let done_rows = e.db.list_relocations(Some("done")).unwrap();
+    assert_eq!(done_rows.len(), 1);
+    assert_eq!(done_rows[0].id, Some(done_id));
+
+    // `list_relocations(Some("retired"))` round-trips `RelocationStatus::Retired`.
+    let retired_rows = e.db.list_relocations(Some("retired")).unwrap();
+    assert_eq!(retired_rows.len(), 1);
+    assert_eq!(retired_rows[0].id, Some(retired_id));
+    assert_eq!(retired_rows[0].status, RelocationStatus::Retired);
+
+    // Health check skips retired rows even though target_path does not exist and no link exists.
+    let healths = RecoveryService::check_junction_health(&retired_rows, &e.reparse);
+    assert_eq!(healths, vec![RelocationHealthStatus::Healthy]);
+
+    // Undo and repair both refuse retired rows.
+    let undo_err = TransactionalMover::undo_relocation(
+        retired_id,
+        &e.db,
+        &volumes(),
+        &e.reparse,
+        &MockShellFolderApi::new(),
+        &MockProcessServiceProbe::new(),
+        &TaskControl::new(),
+    );
+    assert!(
+        matches!(undo_err, Err(GreenCError::PreconditionBlocked { .. })),
+        "undo must refuse retired relocation: {undo_err:?}"
+    );
+
+    let new_target = e.path("D/NewTarget");
+    fs::create_dir_all(&new_target).unwrap();
+    let repair_err =
+        RecoveryService::repair_junction_target(retired_id, &new_target, &e.db, &e.reparse);
+    assert!(
+        matches!(repair_err, Err(GreenCError::PreconditionBlocked { .. })),
+        "repair must refuse retired relocation: {repair_err:?}"
+    );
+}

@@ -827,5 +827,6 @@
   "Chuyển sang ổ {drive}: ({size})": "Move to drive {drive}: ({size})",
   "Đang chuyển cache ấm sang ổ phụ...": "Moving warm caches to secondary drive...",
   "Đã chuyển cache ấm sang ổ {drive}:": "Moved warm caches to drive {drive}:",
-  "Đã giải phóng {size}. Có thể hoàn tác 1 chạm trong mục Khôi phục / Di chuyển.": "Freed {size}. You can 1-click Undo in Restore / Relocate."
+  "Đã giải phóng {size}. Có thể hoàn tác 1 chạm trong mục Khôi phục / Di chuyển.": "Freed {size}. You can 1-click Undo in Restore / Relocate.",
+  "Đã thu hồi": "Retired"
 }
