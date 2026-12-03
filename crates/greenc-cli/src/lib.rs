@@ -1155,6 +1155,7 @@ fn execute_inner(cli: Cli, db_path: &Path, ctrl: &Arc<TaskControl>) -> Result<se
                     &cand,
                     MoveOptions {
                         target_drive,
+                        target_root: None,
                         custom_target_path: None,
                     },
                     &db,

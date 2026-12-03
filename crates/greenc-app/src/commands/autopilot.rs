@@ -1424,6 +1424,7 @@ pub async fn make_green_now(
                             &cand,
                             MoveOptions {
                                 target_drive: bdrv,
+                                target_root: None,
                                 custom_target_path: None,
                             },
                             &state_inner.db,

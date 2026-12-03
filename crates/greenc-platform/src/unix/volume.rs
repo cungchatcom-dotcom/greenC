@@ -372,6 +372,65 @@ impl Win32VolumeApi for NativeWin32VolumeApi {
     }
 
     fn get_volume_info(&self, root: &Path) -> Result<(String, String, u32)> {
+        #[cfg(target_os = "linux")]
+        {
+            use crate::unix_parsers::{
+                classify_unix_mount_drive_type, find_unix_mount_for_path, parse_proc_mounts,
+            };
+            let resolved = resolve_existing_ancestor(root);
+            if let Ok(content) = std::fs::read_to_string("/proc/mounts") {
+                let entries = parse_proc_mounts(&content);
+                if let Some(entry) = find_unix_mount_for_path(&resolved, &entries) {
+                    let mut drive_type =
+                        classify_unix_mount_drive_type(&entry.filesystem, &entry.mount_point);
+                    if drive_type == DRIVE_FIXED && is_linux_block_device_removable(&entry.device) {
+                        drive_type = DRIVE_REMOVABLE;
+                    }
+                    let label = if entry.mount_point == "/" {
+                        "System Root".to_string()
+                    } else {
+                        Path::new(&entry.mount_point)
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| entry.mount_point.clone())
+                    };
+                    return Ok((label, entry.filesystem.to_ascii_uppercase(), drive_type));
+                }
+            }
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            use std::ffi::CStr;
+            let resolved = resolve_existing_ancestor(root);
+            if let Ok(c_path) = CString::new(resolved.as_os_str().as_bytes()) {
+                let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+                // SAFETY: `c_path` is NUL-terminated and `st` is zero-initialized.
+                if unsafe { libc::statfs(c_path.as_ptr(), &mut st) } == 0 {
+                    let fs_type = unsafe { CStr::from_ptr(st.f_fstypename.as_ptr()) }
+                        .to_string_lossy()
+                        .into_owned();
+                    let mount_point = unsafe { CStr::from_ptr(st.f_mntonname.as_ptr()) }
+                        .to_string_lossy()
+                        .into_owned();
+                    let drive_type = if (st.f_flags & (libc::MNT_LOCAL as u32)) == 0 {
+                        DRIVE_REMOTE
+                    } else {
+                        crate::unix_parsers::classify_unix_mount_drive_type(&fs_type, &mount_point)
+                    };
+                    let label = if mount_point == "/" {
+                        "Macintosh HD".to_string()
+                    } else {
+                        Path::new(&mount_point)
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or(mount_point)
+                    };
+                    return Ok((label, fs_type.to_ascii_uppercase(), drive_type));
+                }
+            }
+        }
+
         let drives = self.list_drives().unwrap_or_default();
         if let Some(found) = drives.iter().find(|d| d.root == root) {
             return Ok((found.label.clone(), found.filesystem.clone(), DRIVE_FIXED));
@@ -387,4 +446,77 @@ impl Win32VolumeApi for NativeWin32VolumeApi {
         };
         Ok((label, fs, DRIVE_FIXED))
     }
+
+    fn is_volume_writable(&self, root: &Path) -> bool {
+        let resolved = resolve_existing_ancestor(root);
+        #[cfg(target_os = "linux")]
+        {
+            use crate::unix_parsers::{
+                find_unix_mount_for_path, is_unix_mount_readonly, parse_proc_mounts,
+            };
+            if let Ok(content) = std::fs::read_to_string("/proc/mounts") {
+                let entries = parse_proc_mounts(&content);
+                if let Some(entry) = find_unix_mount_for_path(&resolved, &entries) {
+                    if is_unix_mount_readonly(&entry.options) {
+                        return false;
+                    }
+                }
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if let Ok(c_path) = CString::new(resolved.as_os_str().as_bytes()) {
+                let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+                // SAFETY: `c_path` is NUL-terminated and `st` is zero-initialized.
+                if unsafe { libc::statfs(c_path.as_ptr(), &mut st) } == 0
+                    && (st.f_flags & (libc::MNT_RDONLY as u32)) != 0
+                {
+                    return false;
+                }
+            }
+        }
+        if resolved.exists() {
+            if let Ok(c_path) = CString::new(resolved.as_os_str().as_bytes()) {
+                // SAFETY: `c_path` is NUL-terminated and `access(W_OK)` is read-only.
+                return unsafe { libc::access(c_path.as_ptr(), libc::W_OK) == 0 };
+            }
+        }
+        false
+    }
+}
+
+fn resolve_existing_ancestor(path: &Path) -> PathBuf {
+    let mut probe = path.to_path_buf();
+    loop {
+        if let Ok(c) = std::fs::canonicalize(&probe) {
+            return c;
+        }
+        if !probe.pop() {
+            return path.to_path_buf();
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn is_linux_block_device_removable(device: &str) -> bool {
+    let Some(dev_name) = device.strip_prefix("/dev/") else {
+        return false;
+    };
+    // Strip partition suffix to obtain the base block device (e.g. `sdb1` -> `sdb`, `nvme0n1p1` -> `nvme0n1`).
+    let base = if let Some(idx) = dev_name.rfind('p') {
+        if dev_name.starts_with("nvme") || dev_name.starts_with("mmcblk") {
+            &dev_name[..idx]
+        } else {
+            dev_name.trim_end_matches(|c: char| c.is_ascii_digit())
+        }
+    } else {
+        dev_name.trim_end_matches(|c: char| c.is_ascii_digit())
+    };
+    if base.is_empty() || base.contains('/') {
+        return false;
+    }
+    let sys_path = format!("/sys/block/{base}/removable");
+    std::fs::read_to_string(sys_path)
+        .map(|s| s.trim() == "1")
+        .unwrap_or(false)
 }

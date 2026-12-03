@@ -20,6 +20,15 @@ pub trait Win32VolumeApi: Send + Sync {
         Ok(free)
     }
     fn get_volume_info(&self, root: &Path) -> Result<(String, String, u32)>; // (label, fs, drive_type)
+    /// Returns `true` when `a` and `b` reside on the same volume/filesystem (Windows drive letter
+    /// or POSIX `st_dev` on Unix).
+    fn is_same_volume(&self, a: &Path, b: &Path) -> bool {
+        greenc_core::models::is_same_volume(a, b)
+    }
+    /// Returns `true` when the target volume/mount at `root` is mounted read-write and writable.
+    fn is_volume_writable(&self, _root: &Path) -> bool {
+        true
+    }
     fn is_elevated(&self) -> bool {
         crate::volume::is_process_elevated()
     }
@@ -142,6 +151,8 @@ pub struct MockVolumeApi {
     pub drives: Arc<Mutex<Vec<DriveInfo>>>,
     pub is_elevated: Arc<Mutex<bool>>,
     pub usn_status: Arc<Mutex<HashMap<char, crate::volume::UsnCapabilityStatus>>>,
+    pub drive_types: Arc<Mutex<HashMap<PathBuf, u32>>>,
+    pub readonly_roots: Arc<Mutex<std::collections::HashSet<PathBuf>>>,
 }
 
 impl MockVolumeApi {
@@ -150,6 +161,8 @@ impl MockVolumeApi {
             drives: Arc::new(Mutex::new(drives)),
             is_elevated: Arc::new(Mutex::new(false)),
             usn_status: Arc::new(Mutex::new(HashMap::new())),
+            drive_types: Arc::new(Mutex::new(HashMap::new())),
+            readonly_roots: Arc::new(Mutex::new(std::collections::HashSet::new())),
         }
     }
 
@@ -160,6 +173,52 @@ impl MockVolumeApi {
     pub fn set_usn_status(&self, drive: char, status: crate::volume::UsnCapabilityStatus) {
         self.usn_status.lock().unwrap().insert(drive, status);
     }
+
+    pub fn set_drive_type(&self, root: &Path, drive_type: u32) {
+        self.drive_types
+            .lock()
+            .unwrap()
+            .insert(root.to_path_buf(), drive_type);
+    }
+
+    pub fn set_readonly(&self, root: &Path, readonly: bool) {
+        let mut set = self.readonly_roots.lock().unwrap();
+        if readonly {
+            set.insert(root.to_path_buf());
+        } else {
+            set.remove(root);
+        }
+    }
+
+    fn longest_matching_drive_root(drives: &[DriveInfo], path: &Path) -> Option<PathBuf> {
+        let norm = |p: &Path| {
+            let s = p.to_string_lossy().replace('\\', "/");
+            if s.len() > 1 {
+                s.trim_end_matches('/').to_string()
+            } else {
+                s
+            }
+        };
+        let target = norm(path);
+        let mut best: Option<(usize, PathBuf)> = None;
+        for d in drives {
+            let root_s = norm(&d.root);
+            let matches = if root_s == "/" {
+                target.starts_with('/')
+            } else {
+                target.eq_ignore_ascii_case(&root_s)
+                    || (target.len() > root_s.len()
+                        && target
+                            .get(..root_s.len())
+                            .is_some_and(|p| p.eq_ignore_ascii_case(&root_s))
+                        && target.as_bytes().get(root_s.len()) == Some(&b'/'))
+            };
+            if matches && best.as_ref().is_none_or(|(len, _)| root_s.len() > *len) {
+                best = Some((root_s.len(), d.root.clone()));
+            }
+        }
+        best.map(|(_, r)| r)
+    }
 }
 
 impl Win32VolumeApi for MockVolumeApi {
@@ -169,6 +228,11 @@ impl Win32VolumeApi for MockVolumeApi {
 
     fn get_disk_free_space(&self, root: &Path) -> Result<(u64, u64)> {
         let drives = self.drives.lock().unwrap();
+        if let Some(matched_root) = Self::longest_matching_drive_root(&drives, root) {
+            if let Some(d) = drives.iter().find(|d| d.root == matched_root) {
+                return Ok((d.total_bytes, d.free_bytes));
+            }
+        }
         for d in drives.iter() {
             if d.root == root || root.starts_with(&d.root) || d.root.starts_with(root) {
                 return Ok((d.total_bytes, d.free_bytes));
@@ -184,12 +248,42 @@ impl Win32VolumeApi for MockVolumeApi {
 
     fn get_volume_info(&self, root: &Path) -> Result<(String, String, u32)> {
         let drives = self.drives.lock().unwrap();
+        let drive_types = self.drive_types.lock().unwrap();
+        let dtype_for = |r: &Path| drive_types.get(r).copied().unwrap_or(3);
         for d in drives.iter() {
             if d.root == root {
-                return Ok((d.label.clone(), d.filesystem.clone(), 3)); // 3 = DRIVE_FIXED
+                return Ok((d.label.clone(), d.filesystem.clone(), dtype_for(&d.root)));
             }
         }
-        Ok(("Data".to_string(), "NTFS".to_string(), 3))
+        if let Some(matched_root) = Self::longest_matching_drive_root(&drives, root) {
+            if let Some(d) = drives.iter().find(|d| d.root == matched_root) {
+                return Ok((d.label.clone(), d.filesystem.clone(), dtype_for(&d.root)));
+            }
+        }
+        Ok(("Data".to_string(), "NTFS".to_string(), dtype_for(root)))
+    }
+
+    fn is_same_volume(&self, a: &Path, b: &Path) -> bool {
+        let drives = self.drives.lock().unwrap();
+        if let (Some(ra), Some(rb)) = (
+            Self::longest_matching_drive_root(&drives, a),
+            Self::longest_matching_drive_root(&drives, b),
+        ) {
+            return ra == rb;
+        }
+        greenc_core::models::is_same_volume(a, b)
+    }
+
+    fn is_volume_writable(&self, root: &Path) -> bool {
+        let ro = self.readonly_roots.lock().unwrap();
+        if ro.contains(root) {
+            return false;
+        }
+        let drives = self.drives.lock().unwrap();
+        if let Some(matched_root) = Self::longest_matching_drive_root(&drives, root) {
+            return !ro.contains(&matched_root);
+        }
+        true
     }
 
     fn is_elevated(&self) -> bool {

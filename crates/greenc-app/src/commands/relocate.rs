@@ -289,6 +289,7 @@ pub async fn relocate_directory(
 
         let options = MoveOptions {
             target_drive: drive_char,
+            target_root: None,
             custom_target_path: None,
         };
 
@@ -995,6 +996,7 @@ pub async fn relocate_batch(
                 &cand,
                 MoveOptions {
                     target_drive: drive_char,
+                    target_root: None,
                     custom_target_path: None,
                 },
                 &state_inner.db,

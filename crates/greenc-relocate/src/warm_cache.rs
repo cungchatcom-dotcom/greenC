@@ -183,6 +183,18 @@ pub fn warm_cache_target_path(target_drive: char, slug: &str) -> PathBuf {
     ))
 }
 
+/// Builds the canonical cross-platform offload target path `<target_root>/GreenC/Relocated/cache_<slug>`
+/// (or `<D>:\GreenC\Relocated\cache_<slug>` when `target_root` is a Windows drive root).
+pub fn warm_cache_target_path_for_root(target_root: &Path, slug: &str) -> PathBuf {
+    if let Some(drive) = parse_windows_drive_letter(&target_root.to_string_lossy()) {
+        return warm_cache_target_path(drive, slug);
+    }
+    target_root
+        .join("GreenC")
+        .join("Relocated")
+        .join(format!("cache_{slug}"))
+}
+
 /// Looks up the owning process names for a `warm_cache_<slug>` record (useful during Undo/Retire).
 pub fn warm_cache_processes_for_app_id(app_id: &str) -> Vec<String> {
     let Some(slug) = app_id.strip_prefix(WARM_CACHE_APP_ID_PREFIX) else {
@@ -904,6 +916,7 @@ where
             &item.candidate,
             MoveOptions {
                 target_drive,
+                target_root: None,
                 custom_target_path: None,
             },
             db,

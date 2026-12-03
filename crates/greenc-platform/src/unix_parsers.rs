@@ -35,8 +35,29 @@ pub fn detect_atime_reliability_from_proc_mounts(
     proc_mounts_content: &str,
 ) -> AtimeReliability {
     let entries = parse_proc_mounts(proc_mounts_content);
-    if entries.is_empty() {
+    let Some(matched) = find_unix_mount_for_path(path, &entries) else {
         return AtimeReliability::Unknown;
+    };
+
+    for opt in matched.options.split(',') {
+        let trimmed = opt.trim();
+        if trimmed == "noatime" {
+            return AtimeReliability::UnreliableNoAtime;
+        }
+    }
+
+    AtimeReliability::Reliable
+}
+
+/// Finds the most specific mount entry in `entries` covering `path`.
+///
+/// Later stacked mounts at the exact same mount point win, matching Linux `/proc/mounts` order.
+pub fn find_unix_mount_for_path<'a>(
+    path: &Path,
+    entries: &'a [UnixMountEntry],
+) -> Option<&'a UnixMountEntry> {
+    if entries.is_empty() {
+        return None;
     }
 
     let raw_path = path.to_string_lossy();
@@ -49,7 +70,7 @@ pub fn detect_atime_reliability_from_proc_mounts(
     let mut best: Option<&UnixMountEntry> = None;
     let mut best_len: usize = 0;
 
-    for entry in &entries {
+    for entry in entries {
         let mnt = if entry.mount_point.len() > 1 {
             entry.mount_point.trim_end_matches('/')
         } else {
@@ -64,25 +85,42 @@ pub fn detect_atime_reliability_from_proc_mounts(
                     && norm_path.as_bytes().get(mnt.len()) == Some(&b'/'))
         };
 
-        // Use `>=` so a later mount stacked on the exact same mount point wins (Linux order).
         if matches && mnt.len() >= best_len {
             best = Some(entry);
             best_len = mnt.len();
         }
     }
 
-    let Some(matched) = best else {
-        return AtimeReliability::Unknown;
-    };
+    best
+}
 
-    for opt in matched.options.split(',') {
-        let trimmed = opt.trim();
-        if trimmed == "noatime" {
-            return AtimeReliability::UnreliableNoAtime;
-        }
+/// Maps a Unix mount's filesystem and mount path to Win32-compatible `DRIVE_*` constants
+/// (`2` = removable, `3` = fixed, `4` = remote, `5` = cdrom, `6` = ramdisk).
+pub fn classify_unix_mount_drive_type(filesystem: &str, mount_point: &str) -> u32 {
+    let fs_low = filesystem.trim().to_ascii_lowercase();
+    if matches!(
+        fs_low.as_str(),
+        "nfs" | "nfs4" | "cifs" | "smb" | "smbfs" | "sshfs" | "davfs" | "webdav"
+    ) || fs_low.starts_with("fuse.sshfs")
+        || fs_low.starts_with("fuse.smb")
+    {
+        return 4; // DRIVE_REMOTE
     }
+    if matches!(fs_low.as_str(), "tmpfs" | "ramfs") {
+        return 6; // DRIVE_RAMDISK
+    }
+    if matches!(fs_low.as_str(), "iso9660" | "udf") {
+        return 5; // DRIVE_CDROM
+    }
+    if mount_point.starts_with("/media/") || mount_point.starts_with("/run/media/") {
+        return 2; // DRIVE_REMOVABLE
+    }
+    3 // DRIVE_FIXED
+}
 
-    AtimeReliability::Reliable
+/// Returns `true` when the comma-separated mount options contain `ro` (read-only).
+pub fn is_unix_mount_readonly(options: &str) -> bool {
+    options.split(',').any(|opt| opt.trim() == "ro")
 }
 
 /// Inspects the real filesystem mount options for `path` to determine whether `atime` is reliable.

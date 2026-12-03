@@ -20,9 +20,24 @@ use greenc_storage::db::GreenCDb;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[derive(Debug, Clone)]
 pub struct MoveOptions {
     pub target_drive: char,
+    /// Optional cross-platform target mount root (e.g. `/mnt/data`, `/Volumes/Data`, or `D:\`).
+    /// When `Some`, this takes precedence over `target_drive` for volume eligibility, same-volume
+    /// checks, and free-space reserve validation.
+    pub target_root: Option<PathBuf>,
     pub custom_target_path: Option<PathBuf>,
+}
+
+impl Default for MoveOptions {
+    fn default() -> Self {
+        Self {
+            target_drive: 'D',
+            target_root: None,
+            custom_target_path: None,
+        }
+    }
 }
 
 /// `true` when Zalo chat data lives in or below `path`. Plain "Zalo Received Files" does not count.
@@ -235,12 +250,25 @@ impl TransactionalMover {
         }
 
         // 1. Pre-qualification guards
-        CandidateQualificationEngine::check_target_volume_eligible(target_drive, volume_api)?;
-        CandidateQualificationEngine::check_free_space_reserve(
-            target_drive,
-            candidate.size_bytes,
-            volume_api,
-        )?;
+        if let Some(ref target_root) = options.target_root {
+            CandidateQualificationEngine::check_target_volume_eligible_for_source(
+                &source_path,
+                target_root,
+                volume_api,
+            )?;
+            CandidateQualificationEngine::check_free_space_reserve_path(
+                target_root,
+                candidate.size_bytes,
+                volume_api,
+            )?;
+        } else {
+            CandidateQualificationEngine::check_target_volume_eligible(target_drive, volume_api)?;
+            CandidateQualificationEngine::check_free_space_reserve(
+                target_drive,
+                candidate.size_bytes,
+                volume_api,
+            )?;
+        }
         CandidateQualificationEngine::check_process_running(
             &candidate.locked_processes,
             proc_probe,
@@ -286,10 +314,13 @@ impl TransactionalMover {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("folder");
-        let source_parent = source_path
-            .parent()
-            .map(|p| p.to_path_buf())
-            .unwrap_or_else(|| PathBuf::from("C:\\"));
+        let source_parent = source_path.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| {
+            if cfg!(windows) {
+                PathBuf::from("C:\\")
+            } else {
+                PathBuf::from("/")
+            }
+        });
         let moving_dir_name = format!("{source_name}.greenc-moving.{uuid_suffix}");
         let moving_path = source_parent.join(&moving_dir_name);
 
@@ -466,12 +497,23 @@ impl TransactionalMover {
 
         // Validate free space on the destination of the undo (the source volume)
         // Enforces `free_bytes >= record.size_bytes + 512 MiB`
-        let source_drive = extract_drive_letter(&record.source_path).unwrap_or('C');
-        CandidateQualificationEngine::check_free_space_reserve(
-            source_drive,
-            record.size_bytes,
-            volume_api,
-        )?;
+        if let Some(source_drive) = extract_drive_letter(&record.source_path) {
+            CandidateQualificationEngine::check_free_space_reserve(
+                source_drive,
+                record.size_bytes,
+                volume_api,
+            )?;
+        } else {
+            let check_root = record
+                .source_path
+                .parent()
+                .unwrap_or_else(|| Path::new("/"));
+            CandidateQualificationEngine::check_free_space_reserve_path(
+                check_root,
+                record.size_bytes,
+                volume_api,
+            )?;
+        }
 
         match record.strategy {
             RelocationStrategyKind::Junction => {

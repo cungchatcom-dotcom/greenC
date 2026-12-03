@@ -141,6 +141,7 @@ fn move_undo_repair_and_known_folder_are_refused_while_another_one_runs() {
     };
     let options = MoveOptions {
         target_drive: 'D',
+        target_root: None,
         custom_target_path: None,
     };
     assert!(is_lock_error(TransactionalMover::relocate_junction(

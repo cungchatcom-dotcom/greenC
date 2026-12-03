@@ -98,6 +98,7 @@ fn test_transactional_move_happy_path() {
     let ctrl = TaskControl::new();
     let options = MoveOptions {
         target_drive: 'D',
+        target_root: None,
         custom_target_path: Some(target_dir.clone()),
     };
 
@@ -166,6 +167,7 @@ fn test_move_blocked_when_process_running() {
     let ctrl = TaskControl::new();
     let options = MoveOptions {
         target_drive: 'D',
+        target_root: None,
         custom_target_path: Some(target_dir.clone()),
     };
 
@@ -226,6 +228,7 @@ fn test_rollback_on_junction_failure() {
     let ctrl = TaskControl::new();
     let options = MoveOptions {
         target_drive: 'D',
+        target_root: None,
         custom_target_path: Some(target_dir.clone()),
     };
 
@@ -400,6 +403,7 @@ fn test_1_click_undo_restores_data_completely() {
     let ctrl = TaskControl::new();
     let options = MoveOptions {
         target_drive: 'D',
+        target_root: None,
         custom_target_path: Some(target_dir.clone()),
     };
 
@@ -667,6 +671,7 @@ fn test_relocate_junction_refuses_known_folders_guided_and_ineligible_candidates
             &candidate,
             MoveOptions {
                 target_drive: 'D',
+                target_root: None,
                 custom_target_path: Some(target_dir.clone()),
             },
             &db,
@@ -978,6 +983,7 @@ fn move_stops_and_keeps_the_source_when_data_changes_during_the_copy() {
         &candidate,
         MoveOptions {
             target_drive: 'D',
+            target_root: None,
             custom_target_path: Some(target_dir.clone()),
         },
         &db,

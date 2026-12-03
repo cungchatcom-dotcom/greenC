@@ -164,6 +164,7 @@ fn relocate(e: &Env, reparse: &dyn ReparsePointApi) -> Result<RelocationRecord> 
         &candidate(e),
         MoveOptions {
             target_drive: 'D',
+            target_root: None,
             custom_target_path: Some(e.path("D/Slack")),
         },
         &e.db,
@@ -825,6 +826,7 @@ fn warm_cache_relocate_persists_app_id_and_default_target_and_supports_undo() {
         &cand,
         MoveOptions {
             target_drive: 'D',
+            target_root: None,
             custom_target_path: None,
         },
         &e.db,

@@ -15,7 +15,8 @@ pub mod wsl;
 pub mod zalo_move;
 
 pub use candidate::{
-    CandidateQualificationEngine, CandidateScanner, RelocationCandidate, FREE_SPACE_RESERVE_BYTES,
+    is_eligible_unix_relocation_fs, CandidateQualificationEngine, CandidateScanner,
+    RelocationCandidate, FREE_SPACE_RESERVE_BYTES,
 };
 pub use catalog::{
     get_app_catalog, get_tool_catalog, AppCatalogProfile, ToolConfigProfile, ADVANCED_SKIP_LIST,
@@ -35,6 +36,7 @@ pub use warm_cache::{
     retire_cold_offloaded_caches, retire_offloaded_caches_with_filter,
     validate_warm_cache_target_drive, warm_cache_app_id, warm_cache_catalog,
     warm_cache_dev_tool_for_app_id, warm_cache_processes_for_app_id, warm_cache_target_path,
+    warm_cache_target_path_for_root,
     KeptOffloadedCache, RetiredCacheItem, RetirementDecision, RetirementHeatFilter,
     RetirementReport, RetirementSkipKind, SkippedRetirement, SkippedWarmCache, WarmCacheCandidate,
     WarmCacheEntry, WarmCacheEnv, WarmCacheKind, WarmCacheMovedItem, WarmCacheOffloadReport,

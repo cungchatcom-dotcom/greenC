@@ -35,6 +35,31 @@ pub struct RelocationCandidate {
 /// Engine to enforce pre-qualification checks before modifying filesystem or redirecting paths.
 pub struct CandidateQualificationEngine;
 
+/// Returns `true` when `fs` is an allowlisted Unix local filesystem for safe symlink offloading.
+///
+/// Explicitly rejects `vfat`, `exfat`, `fat32`, `msdos`, `tmpfs`, `nfs`, `nfs4`, `cifs`, `smb`,
+/// `smbfs`, `overlay`, and any `fuse*` filesystem (including `fuseblk`, `fuse.sshfs`, etc.).
+pub fn is_eligible_unix_relocation_fs(fs: &str) -> bool {
+    let low = fs.trim().to_ascii_lowercase();
+    if low.starts_with("fuse") {
+        return false;
+    }
+    matches!(
+        low.as_str(),
+        "ext4" | "ext3" | "btrfs" | "xfs" | "zfs" | "apfs" | "hfs+"
+    )
+}
+
+fn is_windows_drive_root_path(path: &Path) -> bool {
+    let raw = path.to_string_lossy();
+    let trimmed = raw
+        .trim()
+        .trim_start_matches(r"\\?\")
+        .trim_start_matches(r"\??\");
+    let bytes = trimmed.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
 impl CandidateQualificationEngine {
     /// Verifies that the destination drive is fixed and uses the NTFS filesystem.
     pub fn check_target_volume_eligible(
@@ -42,30 +67,111 @@ impl CandidateQualificationEngine {
         volume_api: &dyn Win32VolumeApi,
     ) -> Result<()> {
         let root = PathBuf::from(format!("{}:\\", target_drive.to_ascii_uppercase()));
-        let (_, fs, drive_type) = volume_api.get_volume_info(&root)?;
+        Self::check_target_volume_eligible_path(&root, volume_api)
+    }
 
-        if drive_type != 3 {
-            // 3 = DRIVE_FIXED
+    /// Cross-platform volume eligibility check for a target mount or Windows drive root.
+    ///
+    /// - Windows drive root (`D:\`): unchanged — requires `DRIVE_FIXED (3)` and `NTFS`.
+    /// - Unix mount point (`/mnt/data`, `/Volumes/Data`): requires `DRIVE_FIXED (3)` (non-removable,
+    ///   non-remote, non-ramdisk), writable mount, and filesystem in
+    ///   `ext4|ext3|btrfs|xfs|zfs|apfs|hfs+`.
+    pub fn check_target_volume_eligible_path(
+        target_root: &Path,
+        volume_api: &dyn Win32VolumeApi,
+    ) -> Result<()> {
+        let (_, fs, drive_type) = volume_api.get_volume_info(target_root)?;
+
+        if is_windows_drive_root_path(target_root) {
+            if drive_type != 3 {
+                // 3 = DRIVE_FIXED
+                return Err(GreenCError::PreconditionBlocked {
+                    operation: "check_target_volume_eligible".to_string(),
+                    reason: format!(
+                        "Ổ đĩa đích {} không phải là ổ đĩa cố định (Fixed Drive)",
+                        target_root.display()
+                    ),
+                });
+            }
+
+            if !fs.eq_ignore_ascii_case("NTFS") {
+                return Err(GreenCError::PreconditionBlocked {
+                    operation: "check_target_volume_eligible".to_string(),
+                    reason: format!(
+                        "Ổ đĩa đích {} sử dụng định dạng {} thay vì NTFS bắt buộc",
+                        target_root.display(),
+                        fs
+                    ),
+                });
+            }
+
+            return Ok(());
+        }
+
+        let raw = target_root.to_string_lossy();
+        if !raw.starts_with('/') {
             return Err(GreenCError::PreconditionBlocked {
                 operation: "check_target_volume_eligible".to_string(),
                 reason: format!(
-                    "Ổ đĩa đích {}:\\ không phải là ổ đĩa cố định (Fixed Drive)",
-                    target_drive
+                    "Đường dẫn phân vùng đích không hợp lệ: {}",
+                    target_root.display()
                 ),
             });
         }
 
-        if !fs.eq_ignore_ascii_case("NTFS") {
+        if drive_type != 3 {
             return Err(GreenCError::PreconditionBlocked {
                 operation: "check_target_volume_eligible".to_string(),
                 reason: format!(
-                    "Ổ đĩa đích {}:\\ sử dụng định dạng {} thay vì NTFS bắt buộc",
-                    target_drive, fs
+                    "Phân vùng đích {} không phải là ổ đĩa cố định cục bộ (drive_type={})",
+                    target_root.display(),
+                    drive_type
+                ),
+            });
+        }
+
+        if !is_eligible_unix_relocation_fs(&fs) {
+            return Err(GreenCError::PreconditionBlocked {
+                operation: "check_target_volume_eligible".to_string(),
+                reason: format!(
+                    "Phân vùng đích {} sử dụng định dạng {} không nằm trong danh sách hỗ trợ (ext4/ext3/btrfs/xfs/zfs/apfs/hfs+)",
+                    target_root.display(),
+                    fs
+                ),
+            });
+        }
+
+        if !volume_api.is_volume_writable(target_root) {
+            return Err(GreenCError::PreconditionBlocked {
+                operation: "check_target_volume_eligible".to_string(),
+                reason: format!(
+                    "Phân vùng đích {} chỉ đọc hoặc không có quyền ghi",
+                    target_root.display()
                 ),
             });
         }
 
         Ok(())
+    }
+
+    /// Verifies that `target_root` is eligible AND resides on a different volume from `source_path`
+    /// (checked via Windows drive letters or POSIX `st_dev` on Unix).
+    pub fn check_target_volume_eligible_for_source(
+        source_path: &Path,
+        target_root: &Path,
+        volume_api: &dyn Win32VolumeApi,
+    ) -> Result<()> {
+        if volume_api.is_same_volume(source_path, target_root) {
+            return Err(GreenCError::PreconditionBlocked {
+                operation: "check_target_volume_eligible".to_string(),
+                reason: format!(
+                    "Phân vùng đích {} nằm trên cùng ổ đĩa với nguồn {} — cần chọn ổ phụ khác",
+                    target_root.display(),
+                    source_path.display()
+                ),
+            });
+        }
+        Self::check_target_volume_eligible_path(target_root, volume_api)
     }
 
     /// Enforces `free_bytes >= required_bytes + 512 MiB` reserve on the destination drive.
@@ -81,6 +187,28 @@ impl CandidateQualificationEngine {
             return Err(GreenCError::InsufficientVaultSpace(format!(
                 "Ổ {}:\\ chỉ còn trống {} bytes, cần tối thiểu {} bytes (kèm 512 MiB dự trữ)",
                 target_drive, free_bytes, total_required
+            )));
+        }
+
+        Ok(())
+    }
+
+    /// Enforces `free_bytes >= required_bytes + 512 MiB` reserve on any target mount path via
+    /// `Win32VolumeApi::get_disk_free_space(target_root)`.
+    pub fn check_free_space_reserve_path(
+        target_root: &Path,
+        required_bytes: u64,
+        volume_api: &dyn Win32VolumeApi,
+    ) -> Result<()> {
+        let (_, free_bytes) = volume_api.get_disk_free_space(target_root)?;
+        let total_required = required_bytes.saturating_add(FREE_SPACE_RESERVE_BYTES);
+
+        if free_bytes < total_required {
+            return Err(GreenCError::InsufficientVaultSpace(format!(
+                "Phân vùng {} chỉ còn trống {} bytes, cần tối thiểu {} bytes (kèm 512 MiB dự trữ)",
+                target_root.display(),
+                free_bytes,
+                total_required
             )));
         }
 
