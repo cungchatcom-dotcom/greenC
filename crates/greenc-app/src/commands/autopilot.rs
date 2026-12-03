@@ -12,7 +12,10 @@
 use crate::state::{AppState, TaskProgressEvent};
 use chrono::Utc;
 use greenc_core::cache_heat::{
-    CacheCleanAgeMode, CacheHeatPolicy, DEFAULT_COLD_CACHE_MIN_DAYS, DEFAULT_HOT_CACHE_MAX_DAYS,
+    plan_pressure_escalation, CacheCleanAgeMode, CacheHeatPolicy, PressureCaller,
+    PressureEscalationInput, PressureStageKind, DEFAULT_COLD_CACHE_MIN_DAYS,
+    DEFAULT_HOT_CACHE_MAX_DAYS, STAGE_PRIMARY_WARM_REASON_KEY,
+    STAGE_SECONDARY_WARM_RETIRE_REASON_KEY, WARM_CACHE_OFFLOAD_MIN_BYTES,
 };
 use greenc_core::config::{default_vault_dir, MIN_VAULT_RESERVE_BYTES};
 use greenc_core::models::{CleanCandidate, RegenerableCacheMode};
@@ -32,13 +35,14 @@ use greenc_relocate::autopilot::{
     tier2_shallow_app_profiles, ExternalBackupDrive, GoalBudget, LockedAppSummary, SweepMode,
     MIN_EXTERNAL_BACKUP_FREE_BYTES,
 };
-use greenc_relocate::candidate::CandidateScanner;
+use greenc_relocate::candidate::{CandidateScanner, FREE_SPACE_RESERVE_BYTES};
 use greenc_relocate::compress::InPlaceCompactor;
 use greenc_relocate::known_folders::KnownFolderService;
 use greenc_relocate::mover::{MoveOptions, TransactionalMover};
 use greenc_relocate::warm_cache::{
-    discover_warm_cache_candidates, execute_warm_cache_offload, warm_cache_processes_for_app_id,
-    WarmCacheEnv,
+    discover_warm_cache_candidates, execute_warm_cache_offload, retire_cold_offloaded_caches,
+    retire_offloaded_caches_with_filter, warm_cache_processes_for_app_id, RetirementHeatFilter,
+    RetirementSkipKind, WarmCacheEnv,
 };
 use greenc_relocate::zalo_move::{is_zalo_auto_move_supported, ZaloMoveOptions, ZaloRelocator};
 use greenc_scanner::installed_apps::{discover_unused_apps, InstalledAppSuggestion};
@@ -127,6 +131,8 @@ pub struct MakeGreenReportDto {
     pub skipped_locked: Vec<LockedAppSummary>,
     pub reopened_apps: Vec<String>,
     pub warnings: Vec<String>,
+    #[serde(default)]
+    pub escalation_reasons: Vec<String>,
     pub cancelled: bool,
 }
 
@@ -507,6 +513,7 @@ pub async fn make_green_now(
         });
 
         let mut warnings: Vec<String> = Vec::new();
+        let mut escalation_reasons: Vec<String> = Vec::new();
         let mut actions: Vec<MakeGreenActionItemDto> = Vec::new();
         let mut skipped_locked: Vec<LockedAppSummary> = Vec::new();
         let mut closed_sessions: Vec<(String, AppShutdownSession)> = Vec::new();
@@ -658,6 +665,48 @@ pub async fn make_green_now(
             && !budget.is_reached(freed_so_far)
         {
             stopped_at_tier = 2;
+            let ui_lang = state_inner
+                .settings()
+                .get_language()
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| "vi".to_string());
+            let dev_probe_t2 = NativeDevToolProbe;
+            let heat_policy = CacheHeatPolicy::default();
+
+            // Tier 2a (step 1): Retire Cold (>= 30d) offloaded caches first.
+            let ret_report = retire_cold_offloaded_caches(
+                &state_inner.db,
+                &reparse_api,
+                &proc_probe,
+                &dev_probe_t2,
+                &lock_probe,
+                &heat_policy,
+                SystemTime::now(),
+                &task_ctrl,
+                false,
+            );
+            let retire_detail = state_inner.catalog.tr(
+                &ui_lang,
+                "Tầng 2 · Thu hồi cache nguội trên ổ phụ",
+                &[],
+            );
+            for retired in ret_report.retired {
+                cleaned_bytes = cleaned_bytes.saturating_add(retired.bytes_freed);
+                freed_so_far = freed_so_far.saturating_add(retired.bytes_freed);
+                actions.push(MakeGreenActionItemDto {
+                    name: retired.app_name,
+                    action_kind: "retire".to_string(),
+                    bytes_freed: retired.bytes_freed,
+                    detail: Some(retire_detail.clone()),
+                });
+            }
+            for skipped in ret_report.skipped_with_reason {
+                if skipped.kind == RetirementSkipKind::TargetMissing {
+                    warnings.push(format!("{}: {}", skipped.app_name, skipped.reason));
+                }
+            }
+
             emit(
                 30,
                 "tier2",
@@ -705,12 +754,6 @@ pub async fn make_green_now(
             sort_least_used_first(&mut keyed_t2, |(ts, sz, _)| (*ts, *sz));
             let t2_groups = keyed_t2.into_iter().map(|(_, _, g)| g).collect();
 
-            let ui_lang = state_inner
-                .settings()
-                .get_language()
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| "vi".to_string());
             let t2_detail_key = if t2_age_mode == CacheCleanAgeMode::IncludeWarm {
                 "Tầng 2 · Xóa cache nguội & ấm (≥ 7 ngày)"
             } else {
@@ -953,6 +996,165 @@ pub async fn make_green_now(
                         "Không có ổ phụ cố định NTFS — giữ nguyên cache ấm (7–30 ngày) trên ổ chính để ứng dụng chạy mượt.",
                         &[],
                     ));
+                }
+            }
+
+            // ── Tier 2c: Disk-pressure escalation stages 2–3 (NEVER Stage 4 here) ──
+            if !task_ctrl.is_cancelled() {
+                let (cur_total, cur_free) = vol_api
+                    .get_disk_free_space(&sys_root)
+                    .unwrap_or((total_bytes, before_free_bytes.saturating_add(freed_so_far)));
+                let cur_used = cur_total.saturating_sub(cur_free);
+
+                let sec_drive_info = backup_drive.and_then(|bdrv| {
+                    drives
+                        .iter()
+                        .find(|d| d.drive_letter == bdrv && d.is_eligible && !d.is_system)
+                });
+                let sec_space = sec_drive_info.and_then(|d| {
+                    vol_api
+                        .get_disk_free_space(&d.root)
+                        .ok()
+                        .map(|(t, f)| (d.root.clone(), t, f))
+                });
+                let min_offload_free =
+                    WARM_CACHE_OFFLOAD_MIN_BYTES.saturating_add(FREE_SPACE_RESERVE_BYTES);
+                let has_offload_space = sec_space
+                    .as_ref()
+                    .is_some_and(|(_, _, f)| *f >= min_offload_free);
+                let (sec_used, sec_total) = match sec_space.as_ref() {
+                    Some((_, t, f)) => (Some(t.saturating_sub(*f)), Some(*t)),
+                    None => (None, None),
+                };
+
+                let stages = plan_pressure_escalation(&PressureEscalationInput {
+                    primary_used_bytes: cur_used,
+                    primary_total_bytes: cur_total,
+                    has_offload_space,
+                    secondary_used_bytes: sec_used,
+                    secondary_total_bytes: sec_total,
+                    caller: PressureCaller::InteractiveUser,
+                    explicit_user_emergency: false,
+                });
+
+                // Stage 2: Primary > 90% and no offload space -> Warm clean on primary (LRU-first).
+                if t2_age_mode == CacheCleanAgeMode::ColdOnly
+                    && stages
+                        .iter()
+                        .any(|s| s.kind == PressureStageKind::PrimaryWarmCleanLru)
+                {
+                    let mut t2c_cands = Vec::new();
+                    for pid in &t2_profiles {
+                        if task_ctrl.is_cancelled() {
+                            break;
+                        }
+                        t2c_cands.extend(PresetProfiles::scan_profile_candidates_with_mode(
+                            pid,
+                            CacheCleanAgeMode::IncludeWarm,
+                            &task_ctrl,
+                            &lock_probe,
+                        ));
+                    }
+                    let (t2c_unlocked, t2c_locked): (Vec<_>, Vec<_>) =
+                        t2c_cands.into_iter().partition(|c| !c.is_locked);
+                    record_locked_candidates(&t2c_locked, &mut skipped_locked);
+                    let mut keyed_t2c: Vec<(u64, u64, CleanupAppGroup)> =
+                        group_candidates_by_app(&t2c_unlocked)
+                            .into_iter()
+                            .map(|g| {
+                                let sample_paths: Vec<PathBuf> =
+                                    g.2.iter().take(24).map(|c| c.path.clone()).collect();
+                                let last_ts = estimate_last_used_epoch(&sample_paths);
+                                let sz: u64 = g.2.iter().map(|c| c.size_bytes).sum();
+                                (last_ts, sz, g)
+                            })
+                            .collect();
+                    sort_least_used_first(&mut keyed_t2c, |(ts, sz, _)| (*ts, *sz));
+                    let t2c_groups = keyed_t2c.into_iter().map(|(_, _, g)| g).collect();
+
+                    let t2c_detail = state_inner.catalog.tr(
+                        &ui_lang,
+                        "Tầng 2c · Dọn cache ấm khẩn cấp (> 90%)",
+                        &[],
+                    );
+                    let t2c_ctx = CleanupTierContext {
+                        state_inner: &state_inner,
+                        task_id: &task_id_worker,
+                        task_ctrl: &task_ctrl,
+                        vol_api: &vol_api,
+                        lock_probe: &lock_probe,
+                        vault_dir: &vault_dir,
+                        sys_letter,
+                        use_direct_cache,
+                        budget,
+                        phase_key: "tier2",
+                        pct_start: 51,
+                        pct_span: 4,
+                        detail_prefix: &t2c_detail,
+                    };
+                    let before_t2c = cleaned_bytes;
+                    run_cleanup_groups(
+                        t2c_groups,
+                        &t2c_ctx,
+                        &mut freed_so_far,
+                        &mut cleaned_bytes,
+                        &mut actions,
+                        &mut warnings,
+                    );
+                    if cleaned_bytes > before_t2c {
+                        let reason_tr = state_inner.catalog.tr(
+                            &ui_lang,
+                            STAGE_PRIMARY_WARM_REASON_KEY,
+                            &[],
+                        );
+                        escalation_reasons.push(reason_tr.clone());
+                        warnings.push(reason_tr);
+                    }
+                }
+
+                // Stage 3: Secondary drive > 90% -> retire offloaded Warm caches LRU-first.
+                if let Some((ref sec_root, t, f)) = sec_space {
+                    if stages
+                        .iter()
+                        .any(|s| s.kind == PressureStageKind::SecondaryWarmRetireLru)
+                    {
+                        let used_sec = t.saturating_sub(f);
+                        let target_used = (t as f64 * 0.85) as u64;
+                        let need = used_sec.saturating_sub(target_used);
+                        if need > 0 {
+                            let sec_ret = retire_offloaded_caches_with_filter(
+                                &state_inner.db,
+                                &reparse_api,
+                                &proc_probe,
+                                &dev_probe_t2,
+                                &lock_probe,
+                                &heat_policy,
+                                RetirementHeatFilter::WarmAndColdLru,
+                                Some(sec_root),
+                                Some(need),
+                                SystemTime::now(),
+                                &task_ctrl,
+                                false,
+                            );
+                            if !sec_ret.retired.is_empty() {
+                                let reason_tr = state_inner.catalog.tr(
+                                    &ui_lang,
+                                    STAGE_SECONDARY_WARM_RETIRE_REASON_KEY,
+                                    &[],
+                                );
+                                for item in sec_ret.retired {
+                                    actions.push(MakeGreenActionItemDto {
+                                        name: item.app_name,
+                                        action_kind: "retire".to_string(),
+                                        bytes_freed: item.bytes_freed,
+                                        detail: Some(reason_tr.clone()),
+                                    });
+                                }
+                                escalation_reasons.push(reason_tr.clone());
+                                warnings.push(reason_tr);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1595,6 +1797,7 @@ pub async fn make_green_now(
             skipped_locked,
             reopened_apps,
             warnings,
+            escalation_reasons,
             cancelled,
         })
     })

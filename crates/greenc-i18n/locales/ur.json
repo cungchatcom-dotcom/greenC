@@ -832,5 +832,15 @@
   "Giai đoạn 1: Dọn cache nguội (≥ 30 ngày) và thu hồi cache nguội đã chuyển sang ổ phụ.": "Stage 1: Clean cold caches (≥ 30 days) and retire cold offloaded caches.",
   "Ổ chính đầy > 90% và không còn ổ phụ để chuyển cache ấm — đã dọn cache ấm trên ổ chính (ít dùng nhất trước) để tránh đầy ổ.": "Primary drive is > 90% full with no secondary offload space — cleaned warm caches on the primary drive (LRU-first) to prevent disk exhaustion.",
   "Ổ phụ đầy > 90% — đã thu hồi bớt cache ấm đã chuyển (ít dùng nhất trước); ứng dụng sẽ tự tạo lại khi cần.": "Secondary drive is > 90% full — retired offloaded warm caches (LRU-first); apps will rebuild them when needed.",
-  "Dọn khẩn cấp theo xác nhận người dùng — đã dọn cache nóng có thể tái tạo (luôn giữ nguyên hồ sơ và cookie trình duyệt).": "User-confirmed emergency clean — cleaned regenerable hot caches (browser profiles and cookies remain protected)."
+  "Dọn khẩn cấp theo xác nhận người dùng — đã dọn cache nóng có thể tái tạo (luôn giữ nguyên hồ sơ và cookie trình duyệt).": "User-confirmed emergency clean — cleaned regenerable hot caches (browser profiles and cookies remain protected).",
+  "Tầng 2 · Thu hồi cache nguội trên ổ phụ": "Tier 2 · Retire cold offloaded caches",
+  "Tầng 2c · Dọn cache ấm khẩn cấp (> 90%)": "Tier 2c · Emergency warm cache clean (> 90%)",
+  "Dọn khẩn cấp cache nóng (ổ gần đầy)": "Emergency hot cache clean (disk nearly full)",
+  "Chỉ dùng khi ổ chính > 90% và không còn cách giải phóng khác. Luôn giữ nguyên hồ sơ và cookie trình duyệt.": "Use only when primary drive is > 90% full with no other relief. Browser profiles and cookies are always protected.",
+  "Xem trước & dọn khẩn cấp": "Preview & emergency clean",
+  "Xác nhận dọn khẩn cấp cache nóng": "Confirm emergency hot cache clean",
+  "Các ứng dụng bị ảnh hưởng (sẽ tự tạo lại cache khi mở lại):": "Affected apps (caches will rebuild on next launch):",
+  "Hồ sơ đăng nhập, mật khẩu và cookie trình duyệt luôn được bảo vệ tuyệt đối.": "Browser profiles, logins, and cookies remain strictly protected.",
+  "Xác nhận dọn khẩn cấp ({size})": "Confirm emergency clean ({size})",
+  "Không có cache nóng nào cần dọn khẩn cấp.": "No hot caches found for emergency cleanup."
 }

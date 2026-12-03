@@ -1,10 +1,15 @@
 //! Safe cleanup commands and candidate evaluation (Tasks T030, T036).
 
 use crate::state::{AppState, TaskProgressEvent};
-use greenc_core::cache_heat::{CacheCleanAgeMode, CacheHeatPolicy};
-use greenc_core::config::{default_vault_dir, sandbox_demo_dir, MIN_VAULT_RESERVE_BYTES};
+use greenc_core::cache_heat::{
+    CacheCleanAgeMode, CacheHeatPolicy, STAGE_EMERGENCY_HOT_REASON_KEY,
+};
+use greenc_core::config::{
+    default_vault_dir, is_protected_browser_user_data_path, sandbox_demo_dir,
+    MIN_VAULT_RESERVE_BYTES,
+};
 use greenc_core::task::TaskControl;
-use greenc_platform::dev_tools::NativeDevToolProbe;
+use greenc_platform::dev_tools::{DevToolProbe, NativeDevToolProbe};
 use greenc_platform::handle::NativeFileLockProbe;
 use greenc_platform::traits::{
     NativeProcessServiceProbe, NativeReparsePointApi, NativeShellFolderApi,
@@ -16,9 +21,10 @@ use greenc_relocate::warm_cache::{
     validate_warm_cache_target_drive, warm_cache_app_id, WarmCacheEnv, WarmCacheSkipKind,
 };
 use greenc_vault::archiver::{ArchiveOptions, ArchiverPipeline};
+use greenc_vault::cache_units::is_forbidden_dev_cache_path;
 use greenc_vault::canary::CanaryVerifier;
 use greenc_vault::cleanup::{CleanupOptions, DeletionMethod, SafeCleaner};
-use greenc_vault::profiles::PresetProfiles;
+use greenc_vault::profiles::{group_candidates_by_app, PresetProfiles};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -1040,5 +1046,196 @@ pub async fn offload_warm_caches(
     .map_err(|e| format!("Warm cache offload task failed: {e}"))?;
 
     state.unregister_task(&task_id);
+    result
+}
+
+/// Preview entry for an app affected by Stage 4 emergency Hot cache cleanup.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EmergencyHotCachePreviewItemDto {
+    pub app_name: String,
+    pub file_count: u64,
+    pub bytes: u64,
+}
+
+/// Result of previewing (`confirm = false`) or executing (`confirm = true`) Stage 4 emergency
+/// Hot regenerable cache cleanup (`CacheCleanAgeMode::EmergencyAll`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EmergencyHotCacheReportDto {
+    pub executed: bool,
+    pub affected_apps: Vec<EmergencyHotCachePreviewItemDto>,
+    pub total_reclaimed_bytes: u64,
+    pub total_files_deleted: u64,
+    pub vault_archive_id: Option<String>,
+    pub reason: String,
+}
+
+/// Stage 4 explicit user emergency Hot-cache cleanup (spec §1a #2 & #7).
+///
+/// - When `confirm == false`: read-only preview listing affected apps and reclaimable bytes so
+///   the UI confirmation dialog can name every affected app before deleting anything.
+/// - When `confirm == true`: archives unlocked regenerable caches into Vault and deletes them,
+///   strictly preserving `is_protected_browser_user_data_path` and forbidden dev-cache control files.
+#[tauri::command]
+pub async fn emergency_clean_hot_caches(
+    confirm: bool,
+    state: State<'_, AppState>,
+) -> std::result::Result<EmergencyHotCacheReportDto, String> {
+    let task_id = format!("emergency-hot-{}", chrono::Utc::now().timestamp_millis());
+    let task_ctrl = Arc::new(TaskControl::new());
+    if confirm {
+        state.register_task(task_id.clone(), Arc::clone(&task_ctrl));
+    }
+
+    let state_inner = state.inner().clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let locale = state_inner
+            .settings()
+            .get_language()
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "vi".to_string());
+        let reason = state_inner
+            .catalog
+            .tr(&locale, STAGE_EMERGENCY_HOT_REASON_KEY, &[]);
+
+        let lock_probe = NativeFileLockProbe;
+        let vol_api = NativeWin32VolumeApi;
+        let emergency_profiles = ["browser_cache", "chat_media", "package_managers"];
+        let mut all_cands = Vec::new();
+        for pid in emergency_profiles {
+            if task_ctrl.is_cancelled() {
+                break;
+            }
+            all_cands.extend(PresetProfiles::scan_profile_candidates_with_mode(
+                pid,
+                CacheCleanAgeMode::EmergencyAll,
+                &task_ctrl,
+                &lock_probe,
+            ));
+        }
+
+        let unlocked: Vec<_> = all_cands
+            .into_iter()
+            .filter(|c| !c.is_locked)
+            .filter(|c| !is_protected_browser_user_data_path(&c.path))
+            .filter(|c| {
+                c.profile_id != "package_managers" || !is_forbidden_dev_cache_path(&c.path)
+            })
+            .collect();
+
+        let mut affected_apps: Vec<EmergencyHotCachePreviewItemDto> =
+            group_candidates_by_app(&unlocked)
+                .into_iter()
+                .map(|(app_name, _, items)| EmergencyHotCachePreviewItemDto {
+                    app_name,
+                    file_count: items.len() as u64,
+                    bytes: items.iter().map(|c| c.size_bytes).sum(),
+                })
+                .collect();
+        affected_apps.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.app_name.cmp(&b.app_name)));
+
+        let preview_bytes: u64 = unlocked.iter().map(|c| c.size_bytes).sum();
+        if !confirm || unlocked.is_empty() {
+            return Ok(EmergencyHotCacheReportDto {
+                executed: false,
+                affected_apps,
+                total_reclaimed_bytes: preview_bytes,
+                total_files_deleted: unlocked.len() as u64,
+                vault_archive_id: None,
+                reason,
+            });
+        }
+
+        let mut snapshots = HashMap::with_capacity(unlocked.len());
+        for c in &unlocked {
+            let snap = std::fs::metadata(&c.path)
+                .map(|m| (m.len(), m.modified().unwrap_or(SystemTime::UNIX_EPOCH)))
+                .unwrap_or((c.size_bytes, c.mtime));
+            snapshots.insert(c.path.clone(), snap);
+        }
+
+        let vault_dir = state_inner
+            .settings()
+            .vault_dir(&default_vault_dir())
+            .unwrap_or_else(|_| default_vault_dir());
+        let retention_days = state_inner.settings().get_retention_days().unwrap_or(14);
+        let pipeline = ArchiverPipeline::new(ArchiveOptions {
+            vault_dir: vault_dir.clone(),
+            retention_days,
+            min_vault_reserve_bytes: MIN_VAULT_RESERVE_BYTES,
+            ..Default::default()
+        });
+        let manifest = pipeline
+            .archive_candidates(0, "EmergencyHotCache", &unlocked, &vol_api, &task_ctrl, |_| {})
+            .map_err(|e| format!("Không thể nén vào Kho an toàn trước khi dọn khẩn cấp: {e}"))?;
+        let zip_p = vault_dir.join(format!("{}.zip", manifest.archive_id));
+        let man_p = vault_dir.join(format!("{}.manifest.json", manifest.archive_id));
+        manifest
+            .persist_to_db(&state_inner.db, &zip_p, &man_p)
+            .map_err(|e| format!("Không thể lưu thông tin Kho an toàn: {e}"))?;
+
+        let pkg_mgr_paths: HashSet<&Path> = unlocked
+            .iter()
+            .filter(|c| c.profile_id == "package_managers")
+            .map(|c| c.path.as_path())
+            .collect();
+        let pkg_mgr_blocked =
+            !pkg_mgr_paths.is_empty() && NativeDevToolProbe.detect_busy_tools().is_any_busy();
+        let items: Vec<greenc_core::models::FileManifestItem> = if pkg_mgr_blocked {
+            manifest
+                .files
+                .iter()
+                .filter(|item| !pkg_mgr_paths.contains(item.original_path.as_path()))
+                .cloned()
+                .collect()
+        } else {
+            manifest.files.clone()
+        };
+
+        let cleaner = SafeCleaner::new(
+            &lock_probe,
+            &vol_api,
+            None,
+            CleanupOptions {
+                deletion_method: DeletionMethod::Permanent,
+                min_reserve_bytes: MIN_VAULT_RESERVE_BYTES,
+                prune_empty_directories: true,
+            },
+        );
+        let clean_res = cleaner
+            .unlink_archived_items(&items, &snapshots)
+            .map_err(|e| format!("Lỗi khi dọn cache khẩn cấp: {e}"))?;
+
+        if clean_res.bytes_freed > 0 {
+            let now_utc = chrono::Utc::now();
+            let _ = state_inner
+                .db
+                .record_savings_event(&greenc_storage::SavingsEventInput {
+                    timestamp: now_utc.to_rfc3339(),
+                    event_date: now_utc.format("%Y-%m-%d").to_string(),
+                    source_kind: "cleanup_vault".to_string(),
+                    source_ref: manifest.archive_id.clone(),
+                    app_name: "EmergencyHotCache".to_string(),
+                    category: "emergency_cache".to_string(),
+                    bytes_freed: clean_res.bytes_freed,
+                    drive_letter: if cfg!(windows) { "C" } else { "/" }.to_string(),
+                });
+        }
+
+        Ok(EmergencyHotCacheReportDto {
+            executed: true,
+            affected_apps,
+            total_reclaimed_bytes: clean_res.bytes_freed,
+            total_files_deleted: clean_res.files_deleted,
+            vault_archive_id: Some(manifest.archive_id),
+            reason,
+        })
+    })
+    .await
+    .map_err(|e| format!("Emergency hot cache task failed: {e}"))?;
+
+    if confirm {
+        state.unregister_task(&task_id);
+    }
     result
 }

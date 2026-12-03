@@ -10,7 +10,11 @@
 
 use chrono::Utc;
 use clap::{Parser, Subcommand};
-use greenc_core::cache_heat::{CacheCleanAgeMode, CacheHeatPolicy};
+use greenc_core::cache_heat::{
+    is_drive_over_pressure_threshold, CacheCleanAgeMode, CacheHeatPolicy,
+    STAGE_EMERGENCY_HOT_REASON_KEY, STAGE_SECONDARY_WARM_RETIRE_REASON_KEY,
+    WARM_CACHE_OFFLOAD_MIN_BYTES,
+};
 use greenc_core::config::{
     default_vault_dir, is_protected_browser_user_data_path, sandbox_demo_dir,
     MIN_VAULT_RESERVE_BYTES,
@@ -30,10 +34,13 @@ use greenc_platform::traits::{
     Win32VolumeApi, WofAlgorithm,
 };
 use greenc_platform::volume::{list_drives_native, recommend_drive_info, NativeWin32VolumeApi};
-use greenc_relocate::candidate::CandidateScanner;
+use greenc_relocate::candidate::{CandidateScanner, FREE_SPACE_RESERVE_BYTES};
 use greenc_relocate::compress::InPlaceCompactor;
 use greenc_relocate::mover::{MoveOptions, TransactionalMover};
 use greenc_relocate::recovery::RecoveryService;
+use greenc_relocate::warm_cache::{
+    retire_cold_offloaded_caches, retire_offloaded_caches_with_filter, RetirementHeatFilter,
+};
 use greenc_relocate::zalo_move::{
     discover_zalo_safety_copies, estimate_zalo_move_space, format_bytes_vi,
     is_zalo_auto_move_supported, zalo_auto_move_unsupported_reason, ZaloMoveOptions, ZaloRelocator,
@@ -54,7 +61,7 @@ use greenc_vault::cache_units::is_forbidden_dev_cache_path;
 use greenc_vault::canary::CanaryVerifier;
 use greenc_vault::cleanup::{CleanupOptions, DeletionMethod, SafeCleaner};
 use greenc_vault::guard::{run_guard_for_quota, GuardRunOptions};
-use greenc_vault::profiles::PresetProfiles;
+use greenc_vault::profiles::{group_candidates_by_app, PresetProfiles};
 use greenc_vault::rollback::{safe_remove_vault_artifact, RestoreOptions, RollbackEngine};
 use greenc_vault::suggest::{suggest_large_build_outputs, SuggestOptions};
 use greenc_vault::zalo_cleanup::{
@@ -126,6 +133,12 @@ pub enum Commands {
         /// Include Warm caches (7-30 days idle) in addition to Cold caches (>= 30 days).
         #[arg(long)]
         include_warm: bool,
+        /// Stage 4 emergency mode: include Hot regenerable caches (requires confirmation or `--yes`; never touches browser profiles/cookies).
+        #[arg(long)]
+        emergency: bool,
+        /// Confirm `--emergency` execution in non-interactive mode.
+        #[arg(long, short = 'y')]
+        yes: bool,
     },
     /// Inspect, restore, or purge Canary Vault quarantine packages.
     Vault {
@@ -737,8 +750,12 @@ fn execute_inner(cli: Cli, db_path: &Path, ctrl: &Arc<TaskControl>) -> Result<se
             all,
             dry_run,
             include_warm,
+            emergency,
+            yes,
         } => {
-            let age_mode = if include_warm {
+            let age_mode = if emergency {
+                CacheCleanAgeMode::EmergencyAll
+            } else if include_warm {
                 CacheCleanAgeMode::IncludeWarm
             } else {
                 CacheCleanAgeMode::ColdOnly
@@ -781,16 +798,66 @@ fn execute_inner(cli: Cli, db_path: &Path, ctrl: &Arc<TaskControl>) -> Result<se
                 })
                 .collect();
             let preview_bytes: u64 = unlocked.iter().map(|c| c.size_bytes).sum();
+            let mut affected_apps: Vec<String> = group_candidates_by_app(&unlocked)
+                .into_iter()
+                .map(|(app, _, _)| app)
+                .collect();
+            affected_apps.sort();
+            affected_apps.dedup();
 
             if dry_run || unlocked.is_empty() {
-                return Ok(json!({
+                let mut payload = json!({
                     "dry_run": dry_run,
+                    "emergency": emergency,
                     "cleaned_files": unlocked.len(),
                     "reclaimed_bytes": preview_bytes,
                     "archive_id": serde_json::Value::Null,
                     "quarantine_status": serde_json::Value::Null,
                     "_human": format!("Dry-run: {} files ({} bytes) eligible", unlocked.len(), preview_bytes)
-                }));
+                });
+                if emergency {
+                    if let Some(obj) = payload.as_object_mut() {
+                        obj.insert("affected_apps".to_string(), json!(affected_apps));
+                        obj.insert(
+                            "escalation_reason".to_string(),
+                            json!(STAGE_EMERGENCY_HOT_REASON_KEY),
+                        );
+                    }
+                }
+                return Ok(payload);
+            }
+
+            if emergency && !yes {
+                use std::io::{IsTerminal, Write};
+                let apps_list = if affected_apps.is_empty() {
+                    "(none)".to_string()
+                } else {
+                    affected_apps.join(", ")
+                };
+                if !std::io::stdin().is_terminal() {
+                    return Err(GreenCError::PreconditionBlocked {
+                        operation: "clean --emergency".to_string(),
+                        reason: format!(
+                            "Chế độ khẩn cấp (--emergency) yêu cầu --yes khi chạy không tương tác. Ứng dụng bị ảnh hưởng: {apps_list}"
+                        ),
+                    });
+                }
+                let _ = write!(
+                    std::io::stderr(),
+                    "Cảnh báo dọn khẩn cấp cache nóng ({} tệp, {} bytes). Ứng dụng bị ảnh hưởng: {apps_list}. Hồ sơ & cookie trình duyệt vẫn được bảo vệ. Tiếp tục? [y/N]: ",
+                    unlocked.len(),
+                    preview_bytes
+                );
+                let _ = std::io::stderr().flush();
+                let mut answer = String::new();
+                let confirmed = std::io::stdin().read_line(&mut answer).is_ok()
+                    && matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes");
+                if !confirmed {
+                    return Err(GreenCError::PreconditionBlocked {
+                        operation: "clean --emergency".to_string(),
+                        reason: "Người dùng đã hủy thao tác dọn khẩn cấp (--emergency).".to_string(),
+                    });
+                }
             }
 
             let mut snapshots = HashMap::with_capacity(unlocked.len());
@@ -846,14 +913,25 @@ fn execute_inner(cli: Cli, db_path: &Path, ctrl: &Arc<TaskControl>) -> Result<se
             };
             let clean_res = cleaner.unlink_archived_items(&items, &snapshots)?;
 
-            Ok(json!({
+            let mut res_json = json!({
                 "dry_run": false,
+                "emergency": emergency,
                 "cleaned_files": clean_res.files_deleted,
                 "reclaimed_bytes": clean_res.bytes_freed,
                 "archive_id": manifest.archive_id,
                 "quarantine_status": "QUARANTINED",
                 "_human": format!("Cleaned {} files ({} bytes) into Vault {}", clean_res.files_deleted, clean_res.bytes_freed, manifest.archive_id)
-            }))
+            });
+            if emergency {
+                if let Some(obj) = res_json.as_object_mut() {
+                    obj.insert("affected_apps".to_string(), json!(affected_apps));
+                    obj.insert(
+                        "escalation_reason".to_string(),
+                        json!(STAGE_EMERGENCY_HOT_REASON_KEY),
+                    );
+                }
+            }
+            Ok(res_json)
         }
 
         Commands::Vault { action } => match action {
@@ -1651,6 +1729,30 @@ fn execute_inner(cli: Cli, db_path: &Path, ctrl: &Arc<TaskControl>) -> Result<se
                 let volume_api = NativeWin32VolumeApi;
                 let lock_probe = NativeFileLockProbe;
                 let dev_tool_probe = NativeDevToolProbe;
+                let reparse_api = NativeReparsePointApi;
+                let proc_probe = NativeProcessServiceProbe;
+                let heat_policy = CacheHeatPolicy::default();
+                let now_sys = SystemTime::now();
+
+                // Stage 1: Retire Cold (>= 30d) offloaded warm caches first (never touches Hot/Warm).
+                let cold_retirement = retire_cold_offloaded_caches(
+                    &db,
+                    &reparse_api,
+                    &proc_probe,
+                    &dev_tool_probe,
+                    &lock_probe,
+                    &heat_policy,
+                    now_sys,
+                    ctrl,
+                    dry_run,
+                );
+
+                let host_drives = list_drives_native().unwrap_or_default();
+                let min_offload_free =
+                    WARM_CACHE_OFFLOAD_MIN_BYTES.saturating_add(FREE_SPACE_RESERVE_BYTES);
+                let has_offload_space = host_drives
+                    .iter()
+                    .any(|d| d.is_eligible && !d.is_system && d.free_bytes >= min_offload_free);
 
                 let suggest_roots: Vec<PathBuf> = default_suggest_roots();
                 let opts = GuardRunOptions {
@@ -1660,6 +1762,7 @@ fn execute_inner(cli: Cli, db_path: &Path, ctrl: &Arc<TaskControl>) -> Result<se
                     include_zalo_auto_clean: settings
                         .get_zalo_auto_clean_enabled()
                         .unwrap_or(false),
+                    has_offload_space,
                     ..Default::default()
                 };
 
@@ -1692,18 +1795,77 @@ fn execute_inner(cli: Cli, db_path: &Path, ctrl: &Arc<TaskControl>) -> Result<se
                     results.push(outcome);
                 }
 
+                // Stage 3: If any non-system secondary drive is > 90% full, retire offloaded Warm
+                // caches on that drive LRU-first (never Hot; background guard never reaches Stage 4).
+                let mut warm_pressure_retired_count = 0usize;
+                let mut warm_pressure_retired_bytes = 0u64;
+                let mut escalations: Vec<String> = results
+                    .iter()
+                    .flat_map(|r| r.escalated_stages.iter().cloned())
+                    .collect();
+                for drv in host_drives.iter().filter(|d| !d.is_system) {
+                    if ctrl.is_cancelled() {
+                        break;
+                    }
+                    let used = drv.total_bytes.saturating_sub(drv.free_bytes);
+                    if is_drive_over_pressure_threshold(used, drv.total_bytes) {
+                        let target_used = (drv.total_bytes as f64 * 0.85) as u64;
+                        let need = used.saturating_sub(target_used);
+                        if need > 0 {
+                            let sec_ret = retire_offloaded_caches_with_filter(
+                                &db,
+                                &reparse_api,
+                                &proc_probe,
+                                &dev_tool_probe,
+                                &lock_probe,
+                                &heat_policy,
+                                RetirementHeatFilter::WarmAndColdLru,
+                                Some(&drv.root),
+                                Some(need),
+                                now_sys,
+                                ctrl,
+                                dry_run,
+                            );
+                            if !sec_ret.retired.is_empty() {
+                                warm_pressure_retired_count += sec_ret.retired.len();
+                                warm_pressure_retired_bytes = warm_pressure_retired_bytes
+                                    .saturating_add(sec_ret.total_reclaimed_bytes);
+                                let msg = STAGE_SECONDARY_WARM_RETIRE_REASON_KEY.to_string();
+                                if !escalations.contains(&msg) {
+                                    escalations.push(msg);
+                                }
+                            }
+                        }
+                    }
+                }
+
                 let total_logical: u64 = results.iter().map(|r| r.logical_bytes).sum();
                 let total_vault: u64 = results.iter().map(|r| r.vault_bytes).sum();
                 let total_direct: u64 = results.iter().map(|r| r.direct_deleted_bytes).sum();
                 let total_net: i64 = results.iter().map(|r| r.net_freed_bytes).sum();
                 let all_target_reached = results.iter().all(|r| r.target_reached);
-                let all_reasons: Vec<String> = results
+                let mut all_reasons: Vec<String> = results
                     .iter()
                     .flat_map(|r| r.reasons.iter().cloned())
                     .collect();
+                for esc in &escalations {
+                    if !all_reasons.contains(esc) {
+                        all_reasons.push(esc.clone());
+                    }
+                }
 
                 let human = if results.is_empty() {
-                    "Không có hạn mức ổ đĩa nào đang bật.".to_string()
+                    if cold_retirement.retired.is_empty() && warm_pressure_retired_count == 0 {
+                        "Không có hạn mức ổ đĩa nào đang bật.".to_string()
+                    } else {
+                        format!(
+                            "Đã thu hồi {} cache nguội ({} bytes) và {} cache ấm ổ phụ ({} bytes).",
+                            cold_retirement.retired.len(),
+                            cold_retirement.total_reclaimed_bytes,
+                            warm_pressure_retired_count,
+                            warm_pressure_retired_bytes
+                        )
+                    }
                 } else {
                     results
                         .iter()
@@ -1721,6 +1883,12 @@ fn execute_inner(cli: Cli, db_path: &Path, ctrl: &Arc<TaskControl>) -> Result<se
                     "net_freed_bytes": total_net,
                     "target_reached": all_target_reached,
                     "reasons": all_reasons,
+                    "escalations": escalations,
+                    "retired_cold_count": cold_retirement.retired.len(),
+                    "retired_cold_bytes": cold_retirement.total_reclaimed_bytes,
+                    "retired_warm_pressure_count": warm_pressure_retired_count,
+                    "retired_warm_pressure_bytes": warm_pressure_retired_bytes,
+                    "retirement_skipped": cold_retirement.skipped_with_reason,
                     "_human": human
                 }))
             }

@@ -9,6 +9,10 @@
 //! 6. Live NTFS junction health verification (`RecoveryService::check_junction_health`).
 
 use crate::state::{AppState, WatchdogAlertEvent};
+use greenc_core::cache_heat::{
+    is_drive_over_pressure_threshold, CacheHeatPolicy, STAGE_SECONDARY_WARM_RETIRE_REASON_KEY,
+    WARM_CACHE_OFFLOAD_MIN_BYTES,
+};
 use greenc_core::config::{
     default_vault_dir, is_protected_browser_user_data_path, is_protected_filename,
     MIN_VAULT_RESERVE_BYTES,
@@ -25,8 +29,12 @@ use greenc_platform::reparse::NativeReparsePointApi;
 use greenc_platform::traits::{
     FileLockProbe, NativeProcessServiceProbe, ProcessServiceProbe, ReparsePointApi, Win32VolumeApi,
 };
-use greenc_platform::volume::NativeWin32VolumeApi;
+use greenc_platform::volume::{list_drives_native, NativeWin32VolumeApi};
+use greenc_relocate::candidate::FREE_SPACE_RESERVE_BYTES;
 use greenc_relocate::recovery::RecoveryService;
+use greenc_relocate::warm_cache::{
+    retire_cold_offloaded_caches, retire_offloaded_caches_with_filter, RetirementHeatFilter,
+};
 use greenc_vault::archiver::{ArchiveOptions, ArchiverPipeline};
 use greenc_vault::cache_units::{CleanUnit, CleanUnitKind};
 use greenc_vault::cleanup::{CleanupOptions, DeletionMethod, SafeCleaner};
@@ -69,6 +77,7 @@ pub struct GuardianCycleReport {
     pub drive_quotas_evaluated: usize,
     pub drive_quota_warnings: usize,
     pub drive_quota_cleanups: usize,
+    pub caches_retired: usize,
 }
 
 /// Injectable OS dependencies for `BackgroundGuardian`.
@@ -431,7 +440,7 @@ impl BackgroundGuardian {
                 }
             }
 
-            // Check 4: Battery-Saver / Fullscreen Game Deferral before heavy QuotaRule compression
+            // Check 4: Battery-Saver / Fullscreen Game Deferral before heavy work
             let pause_on_bat_fs = settings.get_pause_on_battery_fullscreen().unwrap_or(true);
             if pause_on_bat_fs {
                 if let Ok(pstate) = deps.power_api.query_state() {
@@ -441,6 +450,27 @@ impl BackgroundGuardian {
                         return Ok(report);
                     }
                 }
+            }
+
+            // Check 4b (non-deferred cycles only): Stage 1 Cold retirement of offloaded warm caches.
+            let heat_policy = CacheHeatPolicy::default();
+            let now_sys = SystemTime::now();
+            if !ctrl_worker.is_cancelled() && !guardian_state.has_foreground_tasks() {
+                let ret = retire_cold_offloaded_caches(
+                    &guardian_state.db,
+                    deps.reparse_api.as_ref(),
+                    deps.proc_probe.as_ref(),
+                    deps.dev_tool_probe.as_ref(),
+                    deps.lock_probe.as_ref(),
+                    &heat_policy,
+                    now_sys,
+                    &ctrl_worker,
+                    false,
+                );
+                report.caches_retired += ret.retired.len();
+                report.bytes_reclaimed = report
+                    .bytes_reclaimed
+                    .saturating_add(ret.total_reclaimed_bytes);
             }
 
             // Check 5: Rolling QuotaRule Enforcement (down to watermark_ratio = 85%), throttled
@@ -503,7 +533,14 @@ impl BackgroundGuardian {
             }
 
             // Check 6: Drive-quota auto-clean (+ auto-backup) via the shared `greenc_vault::guard`
-            // core (DB-backed cooldown 30m -> 2h -> 12h, atomic dev cache units, TOCTOU, net bytes).
+            // core (Stage 1 Cold + Stage 2 Warm LRU when > 90% and no offload space; NEVER Stage 4).
+            let host_drives = list_drives_native().unwrap_or_default();
+            let min_offload_free =
+                WARM_CACHE_OFFLOAD_MIN_BYTES.saturating_add(FREE_SPACE_RESERVE_BYTES);
+            let has_offload_space = host_drives
+                .iter()
+                .any(|d| d.is_eligible && !d.is_system && d.free_bytes >= min_offload_free);
+
             for (quota, _total, _free, level) in quota_states {
                 let key = quota.drive_root.to_ascii_uppercase();
                 if level != QuotaLevel::Critical || !quota.auto_clean {
@@ -526,6 +563,7 @@ impl BackgroundGuardian {
                     include_zalo_auto_clean: settings
                         .get_zalo_auto_clean_enabled()
                         .unwrap_or(false),
+                    has_offload_space,
                     ..Default::default()
                 };
                 match run_guard_for_quota(
@@ -604,6 +642,55 @@ impl BackgroundGuardian {
                             "Drive quota {} skipped this tick: {err}",
                             quota.drive_root
                         );
+                    }
+                }
+            }
+
+            // Check 6b (non-deferred cycles only): Stage 3 secondary drive > 90% -> retire
+            // offloaded Warm caches LRU-first (never Hot).
+            if !ctrl_worker.is_cancelled() && !guardian_state.has_foreground_tasks() {
+                for drv in host_drives.iter().filter(|d| !d.is_system) {
+                    let used = drv.total_bytes.saturating_sub(drv.free_bytes);
+                    if is_drive_over_pressure_threshold(used, drv.total_bytes) {
+                        let target_used = (drv.total_bytes as f64 * 0.85) as u64;
+                        let need = used.saturating_sub(target_used);
+                        if need > 0 {
+                            let sec_ret = retire_offloaded_caches_with_filter(
+                                &guardian_state.db,
+                                deps.reparse_api.as_ref(),
+                                deps.proc_probe.as_ref(),
+                                deps.dev_tool_probe.as_ref(),
+                                deps.lock_probe.as_ref(),
+                                &heat_policy,
+                                RetirementHeatFilter::WarmAndColdLru,
+                                Some(&drv.root),
+                                Some(need),
+                                now_sys,
+                                &ctrl_worker,
+                                false,
+                            );
+                            if !sec_ret.retired.is_empty() {
+                                report.caches_retired += sec_ret.retired.len();
+                                report.bytes_reclaimed = report
+                                    .bytes_reclaimed
+                                    .saturating_add(sec_ret.total_reclaimed_bytes);
+                                pending_alerts.push(WatchdogAlertEvent {
+                                    kind: "secondary_cache_retire".to_string(),
+                                    severity: "info".to_string(),
+                                    title: guardian_state.catalog.tr(
+                                        &locale,
+                                        "Đã thu hồi",
+                                        &[],
+                                    ),
+                                    detail: guardian_state.catalog.tr(
+                                        &locale,
+                                        STAGE_SECONDARY_WARM_RETIRE_REASON_KEY,
+                                        &[],
+                                    ),
+                                    archive_id: None,
+                                });
+                            }
+                        }
                     }
                 }
             }

@@ -418,7 +418,7 @@ export interface RelocationResultDto {
   source_path: string;
   target_path: string;
   size_bytes: number;
-  status: 'moving' | 'done' | 'failed' | 'undone' | string;
+  status: 'moving' | 'done' | 'failed' | 'undone' | 'needs_review' | 'retired' | string;
   health_status: 'healthy' | 'target_offline' | 'link_broken' | string;
   detail?: string | null;
   created_at: string;
@@ -1111,6 +1111,7 @@ export interface MakeGreenReportDto {
   skipped_locked: LockedAppSummaryDto[];
   reopened_apps: string[];
   warnings: string[];
+  escalation_reasons?: string[];
   cancelled: boolean;
 }
 
@@ -1217,6 +1218,36 @@ export async function launchWslMovePowershell(
     distro,
     targetDrive,
   });
+}
+
+export interface EmergencyHotCachePreviewItemDto {
+  app_name: string;
+  file_count: number;
+  bytes: number;
+}
+
+export interface EmergencyHotCacheReportDto {
+  executed: boolean;
+  affected_apps: EmergencyHotCachePreviewItemDto[];
+  total_reclaimed_bytes: number;
+  total_files_deleted: number;
+  vault_archive_id: string | null;
+  reason: string;
+}
+
+export async function emergencyCleanHotCaches(
+  confirm: boolean
+): Promise<EmergencyHotCacheReportDto> {
+  if (!confirm) {
+    return await invoke<EmergencyHotCacheReportDto>('emergency_clean_hot_caches', {
+      confirm: false,
+    });
+  }
+  return await changingFiles(() =>
+    invoke<EmergencyHotCacheReportDto>('emergency_clean_hot_caches', {
+      confirm: true,
+    })
+  );
 }
 
 

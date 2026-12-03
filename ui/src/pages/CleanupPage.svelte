@@ -16,9 +16,11 @@
     executeCleanup,
     scanWarmCacheOffloadCandidates,
     offloadWarmCaches,
+    emergencyCleanHotCaches,
     type CleanupCandidateDto,
     type CleanupReportDto,
     type WarmCacheOffloadCandidateDto,
+    type EmergencyHotCacheReportDto,
   } from '$lib/api';
   import UpdateStatus from '$lib/components/UpdateStatus.svelte';
   import { createLoader } from '$lib/cache';
@@ -68,6 +70,12 @@
 
   let cleanupReport = $state<CleanupReportDto | null>(null);
   let showReportModal = $state(false);
+
+  // Stage 4 explicit user emergency hot-cache dialog state
+  let emergencyPreview = $state<EmergencyHotCacheReportDto | null>(null);
+  let showEmergencyModal = $state(false);
+  let isLoadingEmergency = $state(false);
+  let isExecutingEmergency = $state(false);
 
   // Warm-cache offload (Windows fixed secondary NTFS drive only)
   let secondaryDrive = $state<string | null>(null);
@@ -247,6 +255,60 @@
       // Toast handled by taskStore
     } finally {
       isOffloadingWarm = false;
+    }
+  }
+
+  async function handleOpenEmergencyPreview() {
+    if (isLoadingEmergency || isExecutingEmergency) return;
+    isLoadingEmergency = true;
+    try {
+      const preview = await emergencyCleanHotCaches(false);
+      if (preview.affected_apps.length === 0) {
+        taskStore.showToast({
+          kind: 'info',
+          title: t('Không có cache nóng nào cần dọn khẩn cấp.'),
+        });
+        return;
+      }
+      emergencyPreview = preview;
+      showEmergencyModal = true;
+    } catch (err) {
+      taskStore.showToast({
+        kind: 'err',
+        title: t('Dọn khẩn cấp cache nóng (ổ gần đầy)'),
+        detail: String(err),
+      });
+    } finally {
+      isLoadingEmergency = false;
+    }
+  }
+
+  async function handleConfirmEmergencyClean() {
+    if (isExecutingEmergency) return;
+    isExecutingEmergency = true;
+    showEmergencyModal = false;
+    try {
+      const res = await taskStore.run(
+        {
+          kind: 'cleanup_execute',
+          title: t('Dọn khẩn cấp cache nóng (ổ gần đầy)'),
+          phase: 'clean',
+          totalFiles: emergencyPreview?.total_files_deleted ?? 0,
+        },
+        () => emergencyCleanHotCaches(true),
+        () => null
+      );
+      taskStore.showToast({
+        kind: 'ok',
+        title: t('Dọn dẹp thành công!'),
+        detail: `${t('Đã giải phóng {size}', { size: formatSize(res.total_reclaimed_bytes) })} · ${res.reason}`,
+      });
+      emergencyPreview = null;
+      triggerScan(true);
+    } catch {
+      // Toast handled by taskStore
+    } finally {
+      isExecutingEmergency = false;
     }
   }
 
@@ -565,7 +627,88 @@
       </div>
     </div>
   {/if}
+
+  <!-- Stage 4 Explicit Emergency Hot Cache Cleanup (always behind confirmation dialog naming affected apps) -->
+  <div class="rounded-xl border border-amber-500/30 bg-amber-500/5 px-5 py-4 flex flex-wrap items-center justify-between gap-3">
+    <div class="min-w-0 flex-1">
+      <div class="flex items-center gap-2 text-sm font-semibold text-primary">
+        <AlertTriangle class="h-4 w-4 text-amber-600 flex-shrink-0" />
+        <span>{t('Dọn khẩn cấp cache nóng (ổ gần đầy)')}</span>
+      </div>
+      <p class="text-xs text-secondary mt-0.5">
+        {t('Chỉ dùng khi ổ chính > 90% và không còn cách giải phóng khác. Luôn giữ nguyên hồ sơ và cookie trình duyệt.')}
+      </p>
+    </div>
+    <button
+      type="button"
+      class="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-amber-500/40 bg-card hover:bg-amber-500/10 text-xs font-semibold text-amber-700 dark:text-amber-300 transition-colors disabled:opacity-50"
+      disabled={isLoadingEmergency || isExecutingEmergency || isExecuting || fileActions.running > 0}
+      onclick={handleOpenEmergencyPreview}
+    >
+      <AlertTriangle class="h-3.5 w-3.5" />
+      {t('Xem trước & dọn khẩn cấp')}
+    </button>
+  </div>
 </div>
+
+<!-- Stage 4 Emergency Hot Cache Confirmation Modal -->
+{#if showEmergencyModal && emergencyPreview}
+  <div class="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-card border border-border rounded-2xl p-6 max-w-lg w-full shadow-2xl space-y-4 max-h-full overflow-y-auto">
+      <div class="flex items-center justify-between">
+        <div class="flex items-center gap-2 text-amber-600">
+          <AlertTriangle class="h-6 w-6" />
+          <h3 class="font-bold text-lg text-primary">{t('Xác nhận dọn khẩn cấp cache nóng')}</h3>
+        </div>
+        <button
+          type="button"
+          class="text-secondary hover:text-primary"
+          onclick={() => (showEmergencyModal = false)}
+        >
+          <X class="h-5 w-5" />
+        </button>
+      </div>
+
+      <p class="text-xs text-secondary">
+        {t('Các ứng dụng bị ảnh hưởng (sẽ tự tạo lại cache khi mở lại):')}
+      </p>
+
+      <div class="rounded-xl bg-subtle p-3 max-h-56 overflow-y-auto divide-y divide-border/50 text-xs">
+        {#each emergencyPreview.affected_apps as item}
+          <div class="py-2 flex items-center justify-between gap-3">
+            <span class="font-semibold text-primary truncate">{item.app_name}</span>
+            <span class="font-mono text-secondary shrink-0">
+              {formatSize(item.bytes)} · {t('{count} tệp tin', { count: item.file_count })}
+            </span>
+          </div>
+        {/each}
+      </div>
+
+      <p class="text-xs text-emerald-700 dark:text-emerald-400">
+        {t('Hồ sơ đăng nhập, mật khẩu và cookie trình duyệt luôn được bảo vệ tuyệt đối.')}
+      </p>
+
+      <div class="flex items-center justify-end gap-2 pt-2">
+        <button
+          type="button"
+          class="px-4 py-2 rounded-lg border border-border bg-card text-xs font-medium text-secondary hover:text-primary"
+          onclick={() => (showEmergencyModal = false)}
+        >
+          {t('Hủy')}
+        </button>
+        <button
+          type="button"
+          class="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold"
+          onclick={handleConfirmEmergencyClean}
+        >
+          {t('Xác nhận dọn khẩn cấp ({size})', {
+            size: formatSize(emergencyPreview.total_reclaimed_bytes),
+          })}
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}
 
 <!-- Post-Cleanup Summary Report Dialog -->
 {#if showReportModal && cleanupReport}
