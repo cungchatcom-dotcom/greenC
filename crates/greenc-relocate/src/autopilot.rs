@@ -309,7 +309,9 @@ pub fn select_safe_relocation_candidates(
 }
 
 fn norm_path(p: &Path) -> String {
-    p.to_string_lossy()
+    let raw = p.to_string_lossy();
+    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    stripped
         .replace('/', "\\")
         .trim_end_matches('\\')
         .to_lowercase()
@@ -324,6 +326,27 @@ fn paths_overlap(a: &Path, b: &Path) -> bool {
     na == nb || na.starts_with(&format!("{nb}\\")) || nb.starts_with(&format!("{na}\\"))
 }
 
+/// Returns `true` if `path` equals, is an ancestor of, or is a descendant of any path in `active`
+/// (case-insensitive and slash-normalized for Windows paths).
+pub fn overlaps_active_relocation(path: &Path, active: &[PathBuf]) -> bool {
+    active.iter().any(|rp| paths_overlap(path, rp))
+}
+
+/// Filters out relocation candidates whose `source_path` overlaps any active relocation path
+/// (either relocated earlier in the sweep or active with `status = "done"` in the DB).
+pub fn filter_non_overlapping_relocation_candidates(
+    candidates: Vec<RelocationCandidate>,
+    active_relocation_paths: &[PathBuf],
+) -> Vec<RelocationCandidate> {
+    if active_relocation_paths.is_empty() {
+        return candidates;
+    }
+    candidates
+        .into_iter()
+        .filter(|c| !overlaps_active_relocation(&c.source_path, active_relocation_paths))
+        .collect()
+}
+
 /// Excludes compaction candidates that overlap any folder scheduled for relocation,
 /// preventing wasted CPU compressing files that are immediately being moved off `C:`.
 pub fn filter_non_overlapping_compaction_dirs(
@@ -335,11 +358,7 @@ pub fn filter_non_overlapping_compaction_dirs(
     }
     compaction_dirs
         .into_iter()
-        .filter(|c| {
-            !planned_relocate_paths
-                .iter()
-                .any(|rp| paths_overlap(&c.path, rp))
-        })
+        .filter(|c| !overlaps_active_relocation(&c.path, planned_relocate_paths))
         .collect()
 }
 
@@ -702,5 +721,78 @@ mod tests {
         assert!(is_protected_backup_source(Path::new(
             "/home/alice/.config/google-chrome"
         )));
+    }
+
+    #[test]
+    fn overlaps_active_relocation_detects_ancestor_descendant_and_case_insensitivity() {
+        let active = vec![PathBuf::from(r"C:\Users\Alice\AppData\Roaming\discord\Cache")];
+
+        // Ancestor (whole-app parent folder) overlaps relocated child cache
+        assert!(overlaps_active_relocation(
+            Path::new(r"C:\Users\Alice\AppData\Roaming\discord"),
+            &active
+        ));
+        // Case-insensitive & mixed slashes
+        assert!(overlaps_active_relocation(
+            Path::new("c:/users/alice/appdata/roaming/DISCORD"),
+            &active
+        ));
+        // Exact match
+        assert!(overlaps_active_relocation(
+            Path::new(r"C:\Users\Alice\AppData\Roaming\discord\cache"),
+            &active
+        ));
+        // Descendant of active relocation
+        assert!(overlaps_active_relocation(
+            Path::new(r"C:\Users\Alice\AppData\Roaming\discord\Cache\Cache_Data"),
+            &active
+        ));
+        // Sibling prefix must NOT false-positive
+        assert!(!overlaps_active_relocation(
+            Path::new(r"C:\Users\Alice\AppData\Roaming\discord_canary"),
+            &active
+        ));
+        // Unrelated app untouched
+        assert!(!overlaps_active_relocation(
+            Path::new(r"C:\Users\Alice\AppData\Roaming\Slack"),
+            &active
+        ));
+    }
+
+    #[test]
+    fn filter_non_overlapping_relocation_candidates_skips_parent_when_child_cache_relocated() {
+        let cands = vec![
+            mk_cand(
+                "discord",
+                r"C:\Users\Alice\AppData\Roaming\discord",
+                RelocationStrategyKind::Junction,
+                false,
+                true,
+                false,
+                5_000,
+            ),
+            mk_cand(
+                "discord_upper",
+                r"C:\Users\Alice\AppData\Roaming\DISCORD",
+                RelocationStrategyKind::Junction,
+                false,
+                true,
+                false,
+                5_000,
+            ),
+            mk_cand(
+                "slack",
+                r"C:\Users\Alice\AppData\Roaming\Slack",
+                RelocationStrategyKind::Junction,
+                false,
+                true,
+                false,
+                3_000,
+            ),
+        ];
+        let active = vec![PathBuf::from(r"C:\Users\Alice\AppData\Roaming\discord\Cache")];
+        let filtered = filter_non_overlapping_relocation_candidates(cands, &active);
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].id, "slack");
     }
 }

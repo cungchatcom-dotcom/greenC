@@ -25,7 +25,8 @@ use greenc_platform::traits::{
 use greenc_platform::volume::{list_drives_native, recommend_drive_info};
 use greenc_relocate::autopilot::{
     collect_folder_backup_candidates, estimate_last_used_epoch,
-    filter_non_overlapping_compaction_dirs, find_external_backup_drives, inactive_days_from_epoch,
+    filter_non_overlapping_compaction_dirs, filter_non_overlapping_relocation_candidates,
+    find_external_backup_drives, inactive_days_from_epoch, overlaps_active_relocation,
     select_safe_relocation_candidates, sort_least_used_first, tier1_pure_junk_profiles,
     tier2_shallow_app_profiles, ExternalBackupDrive, GoalBudget, LockedAppSummary, SweepMode,
     MIN_EXTERNAL_BACKUP_FREE_BYTES,
@@ -820,6 +821,18 @@ pub async fn make_green_now(
         {
             stopped_at_tier = 3;
 
+            // Active relocations (from earlier tiers in this run AND persisted `status = "done"` DB rows)
+            // prevent Tier 3 whole-app moves or WOF compaction from overlapping child cache junctions.
+            let mut active_relocation_paths: Vec<PathBuf> =
+                relocated_paths_done.iter().map(PathBuf::from).collect();
+            for rec in state_inner
+                .db
+                .list_relocations(Some("done"))
+                .unwrap_or_default()
+            {
+                active_relocation_paths.push(rec.source_path);
+            }
+
             // Pre-plan relocation targets (already LRU-ordered) so compaction skips overlapping dirs
             let include_kf = opts.include_known_folders.unwrap_or(true);
             let (mut planned_kf, planned_reloc, mut reloc_locked) = if let Some(bdrv) = backup_drive
@@ -828,7 +841,15 @@ pub async fn make_green_now(
                     KnownFolderService::list_known_folders(bdrv, &shell_api)
                         .unwrap_or_default()
                         .into_iter()
-                        .filter(|kf| !kf.is_onedrive && !kf.is_redirected && kf.size_bytes > 0)
+                        .filter(|kf| {
+                            !kf.is_onedrive
+                                && !kf.is_redirected
+                                && kf.size_bytes > 0
+                                && !overlaps_active_relocation(
+                                    &kf.current_path,
+                                    &active_relocation_paths,
+                                )
+                        })
                         .collect()
                 } else {
                     Vec::new()
@@ -841,6 +862,8 @@ pub async fn make_green_now(
                     &proc_probe,
                 );
                 let (ready, locked) = select_safe_relocation_candidates(discovered);
+                let ready =
+                    filter_non_overlapping_relocation_candidates(ready, &active_relocation_paths);
                 (kf_list, ready, locked)
             } else {
                 (Vec::new(), Vec::new(), Vec::new())
@@ -855,9 +878,10 @@ pub async fn make_green_now(
                 )
             });
 
-            let planned_reloc_paths: Vec<PathBuf> = planned_kf
+            let planned_reloc_paths: Vec<PathBuf> = active_relocation_paths
                 .iter()
-                .map(|k| k.current_path.clone())
+                .cloned()
+                .chain(planned_kf.iter().map(|k| k.current_path.clone()))
                 .chain(planned_reloc.iter().map(|c| c.source_path.clone()))
                 .collect();
 
