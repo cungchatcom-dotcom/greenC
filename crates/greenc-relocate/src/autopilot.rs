@@ -725,7 +725,9 @@ mod tests {
 
     #[test]
     fn overlaps_active_relocation_detects_ancestor_descendant_and_case_insensitivity() {
-        let active = vec![PathBuf::from(r"C:\Users\Alice\AppData\Roaming\discord\Cache")];
+        let active = vec![PathBuf::from(
+            r"C:\Users\Alice\AppData\Roaming\discord\Cache",
+        )];
 
         // Ancestor (whole-app parent folder) overlaps relocated child cache
         assert!(overlaps_active_relocation(
@@ -790,7 +792,9 @@ mod tests {
                 3_000,
             ),
         ];
-        let active = vec![PathBuf::from(r"C:\Users\Alice\AppData\Roaming\discord\Cache")];
+        let active = vec![PathBuf::from(
+            r"C:\Users\Alice\AppData\Roaming\discord\Cache",
+        )];
         let filtered = filter_non_overlapping_relocation_candidates(cands, &active);
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].id, "slack");

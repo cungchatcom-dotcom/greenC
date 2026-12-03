@@ -219,14 +219,8 @@ fn cli_relocate_warm_caches_exits_cleanly_on_non_windows() {
     let db_path = tmp.path().join("greenc.db");
     let ctrl = Arc::new(TaskControl::new());
 
-    let cli = Cli::try_parse_from([
-        "greenc",
-        "relocate",
-        "warm-caches",
-        "--dry-run",
-        "--json",
-    ])
-    .unwrap();
+    let cli =
+        Cli::try_parse_from(["greenc", "relocate", "warm-caches", "--dry-run", "--json"]).unwrap();
     let out = execute_cli(cli, &db_path, &ctrl);
 
     assert_eq!(out.exit_code, EXIT_PRECONDITION_BLOCKED);

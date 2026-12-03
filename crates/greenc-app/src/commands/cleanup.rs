@@ -739,9 +739,9 @@ fn resolve_secondary_ntfs_drive(
             Err(e) if require_target => Err(e.to_string()),
             Err(_) => Ok(None),
         },
-        None if require_target => Err(
-            "Không tìm thấy ổ đĩa phụ cố định NTFS khả dụng để chuyển cache ấm.".to_string(),
-        ),
+        None if require_target => {
+            Err("Không tìm thấy ổ đĩa phụ cố định NTFS khả dụng để chuyển cache ấm.".to_string())
+        }
         None => Ok(None),
     }
 }
@@ -765,12 +765,8 @@ pub async fn scan_warm_cache_offload_candidates(
     let state_inner = state.inner().clone();
     tokio::task::spawn_blocking(move || {
         let vol_api = NativeWin32VolumeApi;
-        let Some((drive_char, sys_letter)) = resolve_secondary_ntfs_drive(
-            target_drive.as_deref(),
-            &state_inner,
-            &vol_api,
-            false,
-        )?
+        let Some((drive_char, sys_letter)) =
+            resolve_secondary_ntfs_drive(target_drive.as_deref(), &state_inner, &vol_api, false)?
         else {
             return Ok(Vec::new());
         };
@@ -867,7 +863,10 @@ pub async fn offload_warm_caches(
         return Err("Chưa chọn mục cache ấm nào để chuyển.".to_string());
     }
 
-    let task_id = format!("warm-cache-offload-{}", chrono::Utc::now().timestamp_millis());
+    let task_id = format!(
+        "warm-cache-offload-{}",
+        chrono::Utc::now().timestamp_millis()
+    );
     let task_ctrl = Arc::new(TaskControl::new());
     state.register_task(task_id.clone(), Arc::clone(&task_ctrl));
 
@@ -875,15 +874,11 @@ pub async fn offload_warm_caches(
     let task_id_worker = task_id.clone();
     let result = tokio::task::spawn_blocking(move || {
         let vol_api = NativeWin32VolumeApi;
-        let (drive_char, sys_letter) = resolve_secondary_ntfs_drive(
-            target_drive.as_deref(),
-            &state_inner,
-            &vol_api,
-            true,
-        )?
-        .ok_or_else(|| {
-            "Không tìm thấy ổ đĩa phụ cố định NTFS khả dụng để chuyển cache ấm.".to_string()
-        })?;
+        let (drive_char, sys_letter) =
+            resolve_secondary_ntfs_drive(target_drive.as_deref(), &state_inner, &vol_api, true)?
+                .ok_or_else(|| {
+                    "Không tìm thấy ổ đĩa phụ cố định NTFS khả dụng để chuyển cache ấm.".to_string()
+                })?;
 
         let reparse_api = NativeReparsePointApi;
         let lock_probe = NativeFileLockProbe;

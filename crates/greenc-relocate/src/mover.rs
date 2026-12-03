@@ -144,8 +144,7 @@ impl TransactionalMover {
                 ),
             });
         }
-        if fs::symlink_metadata(&candidate.source_path)
-            .is_ok_and(|m| m.file_type().is_symlink())
+        if fs::symlink_metadata(&candidate.source_path).is_ok_and(|m| m.file_type().is_symlink())
             || NativeReparsePointApi.is_reparse_point(&candidate.source_path)
         {
             return Err(GreenCError::PreconditionBlocked {

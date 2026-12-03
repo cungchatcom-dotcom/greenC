@@ -245,10 +245,7 @@ pub fn warm_cache_catalog(env: &WarmCacheEnv) -> Vec<WarmCacheEntry> {
             slug: "edge_cache",
             label: "Microsoft Edge Cache".to_string(),
             kind: WarmCacheKind::Browser,
-            path: join_segments(
-                lad,
-                &["Microsoft", "Edge", "User Data", "Default", "Cache"],
-            ),
+            path: join_segments(lad, &["Microsoft", "Edge", "User Data", "Default", "Cache"]),
             processes: &["msedge.exe"],
         });
         entries.push(WarmCacheEntry {
@@ -293,10 +290,7 @@ pub fn warm_cache_catalog(env: &WarmCacheEnv) -> Vec<WarmCacheEntry> {
             slug: "coccoc_cache",
             label: "Cốc Cốc Browser Cache".to_string(),
             kind: WarmCacheKind::Browser,
-            path: join_segments(
-                lad,
-                &["CocCoc", "Browser", "User Data", "Default", "Cache"],
-            ),
+            path: join_segments(lad, &["CocCoc", "Browser", "User Data", "Default", "Cache"]),
             processes: &["browser.exe"],
         });
 
@@ -545,7 +539,8 @@ pub fn discover_warm_cache_entries(
                 idle_days: None,
                 kind: WarmCacheSkipKind::AlreadyLinked,
                 processes: Vec::new(),
-                reason: "Đã là liên kết (symlink/junction), bỏ qua để tránh chuyển lồng".to_string(),
+                reason: "Đã là liên kết (symlink/junction), bỏ qua để tránh chuyển lồng"
+                    .to_string(),
             });
             continue;
         }
@@ -593,7 +588,8 @@ pub fn discover_warm_cache_entries(
                 idle_days: None,
                 kind: WarmCacheSkipKind::AlreadyLinked,
                 processes: Vec::new(),
-                reason: "Đã là liên kết (symlink/junction), bỏ qua để tránh chuyển lồng".to_string(),
+                reason: "Đã là liên kết (symlink/junction), bỏ qua để tránh chuyển lồng"
+                    .to_string(),
             });
             continue;
         }
@@ -700,7 +696,10 @@ pub fn discover_warm_cache_entries(
 
         if !running_procs.is_empty() || dir_locked {
             let reason = if !running_procs.is_empty() {
-                format!("Cần đóng {} trước khi chuyển cache", running_procs.join(", "))
+                format!(
+                    "Cần đóng {} trước khi chuyển cache",
+                    running_procs.join(", ")
+                )
             } else {
                 format!("{} đang bị khóa bởi ứng dụng khác", entry.label)
             };
@@ -891,9 +890,10 @@ where
                 });
             }
             Err(e) => {
-                report
-                    .warnings
-                    .push(format!("Bỏ qua chuyển cache ấm {}: {e}", item.candidate.name));
+                report.warnings.push(format!(
+                    "Bỏ qua chuyển cache ấm {}: {e}",
+                    item.candidate.name
+                ));
             }
         }
     }

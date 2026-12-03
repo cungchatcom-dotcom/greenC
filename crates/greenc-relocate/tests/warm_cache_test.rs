@@ -1,8 +1,6 @@
 //! Unit and integration tests for Phase 2 T1: Warm-cache catalog and discovery.
 
-use greenc_core::cache_heat::{
-    CacheHeat, CacheHeatPolicy, WARM_CACHE_OFFLOAD_MIN_BYTES,
-};
+use greenc_core::cache_heat::{CacheHeat, CacheHeatPolicy, WARM_CACHE_OFFLOAD_MIN_BYTES};
 use greenc_core::config::{is_protected_browser_user_data_path, is_windows_apps_or_packages_path};
 use greenc_core::models::{RelocationStatus, RelocationStrategyKind};
 use greenc_core::task::TaskControl;
@@ -87,7 +85,11 @@ fn catalog_never_yields_protected_browser_or_forbidden_dev_paths() {
                 entry.path.display()
             );
 
-            let norm = entry.path.to_string_lossy().replace('\\', "/").to_lowercase();
+            let norm = entry
+                .path
+                .to_string_lossy()
+                .replace('\\', "/")
+                .to_lowercase();
             assert!(
                 !norm.contains("zalo"),
                 "catalog must NEVER include Zalo: {norm}"
@@ -189,7 +191,12 @@ fn discovery_skips_symlink_and_mock_junction() {
         .join("User Data")
         .join("Default")
         .join("Cache");
-    create_cache_file(&chrome_cache, "f_0001", WARM_CACHE_OFFLOAD_MIN_BYTES, warm_time);
+    create_cache_file(
+        &chrome_cache,
+        "f_0001",
+        WARM_CACHE_OFFLOAD_MIN_BYTES,
+        warm_time,
+    );
     reparse
         .create_junction(&chrome_cache, &tmp.path().join("D_target_chrome"))
         .unwrap();
@@ -252,7 +259,12 @@ fn discovery_skips_protected_browser_user_data_path() {
         .join("Chrome")
         .join("User Data")
         .join("Default");
-    create_cache_file(&profile_dir, "Cookies", WARM_CACHE_OFFLOAD_MIN_BYTES, warm_time);
+    create_cache_file(
+        &profile_dir,
+        "Cookies",
+        WARM_CACHE_OFFLOAD_MIN_BYTES,
+        warm_time,
+    );
 
     let entries = vec![WarmCacheEntry {
         slug: "bad_chrome_profile",
@@ -309,9 +321,24 @@ fn discovery_skips_hot_and_cold_and_accepts_warm() {
         .join("Default")
         .join("Cache");
 
-    create_cache_file(&chrome_cache, "warm.bin", WARM_CACHE_OFFLOAD_MIN_BYTES + 1024, warm_time);
-    create_cache_file(&edge_cache, "hot.bin", WARM_CACHE_OFFLOAD_MIN_BYTES + 1024, hot_time);
-    create_cache_file(&brave_cache, "cold.bin", WARM_CACHE_OFFLOAD_MIN_BYTES + 1024, cold_time);
+    create_cache_file(
+        &chrome_cache,
+        "warm.bin",
+        WARM_CACHE_OFFLOAD_MIN_BYTES + 1024,
+        warm_time,
+    );
+    create_cache_file(
+        &edge_cache,
+        "hot.bin",
+        WARM_CACHE_OFFLOAD_MIN_BYTES + 1024,
+        hot_time,
+    );
+    create_cache_file(
+        &brave_cache,
+        "cold.bin",
+        WARM_CACHE_OFFLOAD_MIN_BYTES + 1024,
+        cold_time,
+    );
 
     let scan = discover_warm_cache_candidates(
         &env,
@@ -390,7 +417,11 @@ fn discovery_skips_warm_cache_below_min_bytes() {
     );
 
     assert!(scan.candidates.is_empty());
-    let skip = scan.skipped.iter().find(|s| s.path == chrome_cache).unwrap();
+    let skip = scan
+        .skipped
+        .iter()
+        .find(|s| s.path == chrome_cache)
+        .unwrap();
     assert_eq!(skip.kind, WarmCacheSkipKind::TooSmall);
 }
 
@@ -417,9 +448,18 @@ fn discovery_reports_running_process_and_locked_dir_as_locked() {
         .join("discord")
         .join("Cache");
 
-    create_cache_file(&chrome_cache, "c.bin", WARM_CACHE_OFFLOAD_MIN_BYTES, warm_time);
-    let locked_file =
-        create_cache_file(&discord_cache, "d.bin", WARM_CACHE_OFFLOAD_MIN_BYTES, warm_time);
+    create_cache_file(
+        &chrome_cache,
+        "c.bin",
+        WARM_CACHE_OFFLOAD_MIN_BYTES,
+        warm_time,
+    );
+    let locked_file = create_cache_file(
+        &discord_cache,
+        "d.bin",
+        WARM_CACHE_OFFLOAD_MIN_BYTES,
+        warm_time,
+    );
 
     let proc_probe = MockProcessServiceProbe::new();
     proc_probe.set_process_running("chrome.exe", true);
@@ -440,11 +480,19 @@ fn discovery_reports_running_process_and_locked_dir_as_locked() {
     );
 
     assert!(scan.candidates.is_empty());
-    let chrome_skip = scan.skipped.iter().find(|s| s.path == chrome_cache).unwrap();
+    let chrome_skip = scan
+        .skipped
+        .iter()
+        .find(|s| s.path == chrome_cache)
+        .unwrap();
     assert_eq!(chrome_skip.kind, WarmCacheSkipKind::Locked);
     assert!(chrome_skip.processes.contains(&"chrome.exe".to_string()));
 
-    let discord_skip = scan.skipped.iter().find(|s| s.path == discord_cache).unwrap();
+    let discord_skip = scan
+        .skipped
+        .iter()
+        .find(|s| s.path == discord_cache)
+        .unwrap();
     assert_eq!(discord_skip.kind, WarmCacheSkipKind::Locked);
 }
 
@@ -478,9 +526,24 @@ fn discovery_skips_dev_entries_when_tool_busy_or_unknown() {
         .join("Default")
         .join("Cache");
 
-    create_cache_file(&cargo_cache, "crate.tar", WARM_CACHE_OFFLOAD_MIN_BYTES, warm_time);
-    create_cache_file(&gradle_cache, "jar.bin", WARM_CACHE_OFFLOAD_MIN_BYTES, warm_time);
-    create_cache_file(&chrome_cache, "c.bin", WARM_CACHE_OFFLOAD_MIN_BYTES, warm_time);
+    create_cache_file(
+        &cargo_cache,
+        "crate.tar",
+        WARM_CACHE_OFFLOAD_MIN_BYTES,
+        warm_time,
+    );
+    create_cache_file(
+        &gradle_cache,
+        "jar.bin",
+        WARM_CACHE_OFFLOAD_MIN_BYTES,
+        warm_time,
+    );
+    create_cache_file(
+        &chrome_cache,
+        "c.bin",
+        WARM_CACHE_OFFLOAD_MIN_BYTES,
+        warm_time,
+    );
 
     // 1. Cargo busy -> Cargo skipped, Gradle and Chrome accepted
     let scan_cargo_busy = discover_warm_cache_candidates(
@@ -678,8 +741,24 @@ fn offload_warm_caches_stops_when_goal_budget_reached_and_runs_all_in_max_space(
 
         let scan = WarmCacheScan {
             candidates: vec![
-                mk_warm_cand(&tmp, "discord_cache", "Discord Cache", s1.clone(), 4096, 20, &["discord.exe"]),
-                mk_warm_cand(&tmp, "slack_cache", "Slack Cache", s2.clone(), 4096, 12, &["slack.exe"]),
+                mk_warm_cand(
+                    &tmp,
+                    "discord_cache",
+                    "Discord Cache",
+                    s1.clone(),
+                    4096,
+                    20,
+                    &["discord.exe"],
+                ),
+                mk_warm_cand(
+                    &tmp,
+                    "slack_cache",
+                    "Slack Cache",
+                    s2.clone(),
+                    4096,
+                    12,
+                    &["slack.exe"],
+                ),
             ],
             skipped: vec![],
         };
@@ -705,7 +784,11 @@ fn offload_warm_caches_stops_when_goal_budget_reached_and_runs_all_in_max_space(
             |_, _, _, _, _, _| {},
         );
 
-        assert_eq!(report.moved.len(), 1, "Goal mode must stop once budget reached");
+        assert_eq!(
+            report.moved.len(),
+            1,
+            "Goal mode must stop once budget reached"
+        );
         assert_eq!(report.moved[0].candidate_id, "warm_cache_discord_cache");
         assert_eq!(report.moved[0].record.status, RelocationStatus::Done);
         assert!(reparse.is_reparse_point(&s1));
@@ -726,8 +809,24 @@ fn offload_warm_caches_stops_when_goal_budget_reached_and_runs_all_in_max_space(
 
         let scan = WarmCacheScan {
             candidates: vec![
-                mk_warm_cand(&tmp, "discord_cache", "Discord Cache", s1.clone(), 4096, 20, &["discord.exe"]),
-                mk_warm_cand(&tmp, "slack_cache", "Slack Cache", s2.clone(), 4096, 12, &["slack.exe"]),
+                mk_warm_cand(
+                    &tmp,
+                    "discord_cache",
+                    "Discord Cache",
+                    s1.clone(),
+                    4096,
+                    20,
+                    &["discord.exe"],
+                ),
+                mk_warm_cand(
+                    &tmp,
+                    "slack_cache",
+                    "Slack Cache",
+                    s2.clone(),
+                    4096,
+                    12,
+                    &["slack.exe"],
+                ),
             ],
             skipped: vec![],
         };
@@ -753,7 +852,11 @@ fn offload_warm_caches_stops_when_goal_budget_reached_and_runs_all_in_max_space(
             |_, _, _, _, _, _| {},
         );
 
-        assert_eq!(report.moved.len(), 2, "MaxSpace mode must offload all candidates");
+        assert_eq!(
+            report.moved.len(),
+            2,
+            "MaxSpace mode must offload all candidates"
+        );
         assert_eq!(report.total_moved_bytes, 8192);
         assert!(reparse.is_reparse_point(&s1));
         assert!(reparse.is_reparse_point(&s2));
@@ -779,8 +882,24 @@ fn offload_warm_caches_filters_overlaps_and_records_locked_apps() {
 
     let scan = WarmCacheScan {
         candidates: vec![
-            mk_warm_cand(&tmp, "discord_cache", "Discord Cache", s1.clone(), 1024, 20, &["discord.exe"]),
-            mk_warm_cand(&tmp, "slack_cache", "Slack Cache", s2.clone(), 1024, 15, &["slack.exe"]),
+            mk_warm_cand(
+                &tmp,
+                "discord_cache",
+                "Discord Cache",
+                s1.clone(),
+                1024,
+                20,
+                &["discord.exe"],
+            ),
+            mk_warm_cand(
+                &tmp,
+                "slack_cache",
+                "Slack Cache",
+                s2.clone(),
+                1024,
+                15,
+                &["slack.exe"],
+            ),
         ],
         skipped: vec![SkippedWarmCache {
             slug: "chrome_cache".to_string(),
@@ -844,7 +963,10 @@ fn validate_warm_cache_target_drive_enforces_fixed_ntfs_and_distinct_drive() {
         fn get_disk_free_space(&self, _root: &Path) -> greenc_core::error::Result<(u64, u64)> {
             Ok((500 << 30, 200 << 30))
         }
-        fn get_volume_info(&self, root: &Path) -> greenc_core::error::Result<(String, String, u32)> {
+        fn get_volume_info(
+            &self,
+            root: &Path,
+        ) -> greenc_core::error::Result<(String, String, u32)> {
             let s = root.to_string_lossy().to_uppercase();
             if s.starts_with("D:") {
                 Ok(("Data".to_string(), "NTFS".to_string(), 3)) // DRIVE_FIXED
@@ -859,7 +981,10 @@ fn validate_warm_cache_target_drive_enforces_fixed_ntfs_and_distinct_drive() {
     }
 
     let api = CustomVolApi;
-    assert_eq!(validate_warm_cache_target_drive('d', 'C', &api).unwrap(), 'D');
+    assert_eq!(
+        validate_warm_cache_target_drive('d', 'C', &api).unwrap(),
+        'D'
+    );
     assert!(
         validate_warm_cache_target_drive('C', 'C', &api).is_err(),
         "same drive as source must be rejected"

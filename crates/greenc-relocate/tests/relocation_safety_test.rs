@@ -793,7 +793,10 @@ fn preflight_refuses_source_that_is_already_a_symlink() {
 fn warm_cache_relocate_persists_app_id_and_default_target_and_supports_undo() {
     let e = env();
     let source = e.path("Local/Google/Chrome/User Data/Default/Cache");
-    e.write("Local/Google/Chrome/User Data/Default/Cache/data_0", b"cached-payload");
+    e.write(
+        "Local/Google/Chrome/User Data/Default/Cache/data_0",
+        b"cached-payload",
+    );
     let target = e.path("D/GreenC/Relocated/cache_chrome_cache");
 
     // Verify canonical Windows target path helper
@@ -852,7 +855,10 @@ fn warm_cache_relocate_persists_app_id_and_default_target_and_supports_undo() {
         &busy_probe,
         &TaskControl::new(),
     );
-    assert!(undo_busy.is_err(), "undo must refuse while chrome.exe is running");
+    assert!(
+        undo_busy.is_err(),
+        "undo must refuse while chrome.exe is running"
+    );
 
     // Undo succeeds once closed
     let undone = undo(&e, rec.id.unwrap(), &e.reparse).unwrap();
