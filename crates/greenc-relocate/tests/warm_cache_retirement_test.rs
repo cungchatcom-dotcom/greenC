@@ -1,4 +1,5 @@
 //! Unit and integration tests for Phase 3 T2: Cold retirement of offloaded Warm caches.
+#![cfg_attr(not(unix), allow(unused_imports, dead_code, unused_variables))]
 
 use chrono::Utc;
 use greenc_core::cache_heat::{CacheHeat, CacheHeatPolicy};

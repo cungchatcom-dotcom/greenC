@@ -1,5 +1,5 @@
 //! CLI contract tests for Phase 1 heat gating (`--include-warm` and `analyze --json` `cache_heat`).
-
+#![cfg_attr(not(unix), allow(unused_imports, dead_code, unused_variables))]
 #![deny(unsafe_code)]
 
 use clap::Parser;

@@ -1,4 +1,5 @@
 //! Tests for Phase 3 T3: Disk-pressure escalation (`EmergencyAll` Hot cache scanning + browser profile protection).
+#![cfg_attr(not(unix), allow(unused_imports, dead_code, unused_variables))]
 
 use greenc_core::cache_heat::CacheCleanAgeMode;
 use greenc_core::config::is_protected_browser_user_data_path;

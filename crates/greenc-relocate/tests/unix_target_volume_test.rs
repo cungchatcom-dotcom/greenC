@@ -1,6 +1,7 @@
 //! T5 tests: Cross-platform target volume qualification (Unix/macOS + Windows parity),
 //! `MoveOptions.target_root`, same-volume `st_dev` rejection, 512 MiB reserve, and real
 //! Linux symlink move + 1-click Undo.
+#![cfg_attr(not(unix), allow(unused_imports, dead_code, unused_variables))]
 
 use greenc_core::models::{DriveInfo, RelocationStatus, RelocationStrategyKind};
 use greenc_core::task::TaskControl;
