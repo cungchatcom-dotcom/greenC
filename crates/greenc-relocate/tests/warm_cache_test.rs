@@ -4,16 +4,23 @@ use greenc_core::cache_heat::{
     CacheHeat, CacheHeatPolicy, WARM_CACHE_OFFLOAD_MIN_BYTES,
 };
 use greenc_core::config::{is_protected_browser_user_data_path, is_windows_apps_or_packages_path};
-use greenc_core::models::RelocationStrategyKind;
+use greenc_core::models::{RelocationStatus, RelocationStrategyKind};
 use greenc_core::task::TaskControl;
 use greenc_platform::dev_tools::{DevTool, MockDevToolProbe};
 use greenc_platform::traits::{
-    MockFileLockProbe, MockProcessServiceProbe, MockReparsePointApi, ReparsePointApi,
+    MockFileLockProbe, MockProcessServiceProbe, MockReparsePointApi, MockShellFolderApi,
+    MockVolumeApi, ReparsePointApi,
 };
+use greenc_relocate::autopilot::{GoalBudget, SweepMode};
+use greenc_relocate::candidate::RelocationCandidate;
 use greenc_relocate::warm_cache::{
-    discover_warm_cache_candidates, discover_warm_cache_entries, warm_cache_catalog,
-    warm_cache_target_path, WarmCacheEntry, WarmCacheEnv, WarmCacheKind, WarmCacheSkipKind,
+    discover_warm_cache_candidates, discover_warm_cache_entries, execute_warm_cache_offload,
+    warm_cache_app_id, warm_cache_catalog, warm_cache_target_path, SkippedWarmCache,
+    WarmCacheCandidate, WarmCacheEntry, WarmCacheEnv, WarmCacheKind, WarmCacheScan,
+    WarmCacheSkipKind,
 };
+use greenc_storage::db::GreenCDb;
+use greenc_vault::DirHeat;
 use std::collections::HashSet;
 use std::fs::{self, File, FileTimes};
 use std::path::{Path, PathBuf};
@@ -593,4 +600,225 @@ fn discovery_sorts_lru_first_then_largest_on_ties() {
             "warm_cache_chrome_cache",
         ]
     );
+}
+
+fn mock_volumes_cd() -> MockVolumeApi {
+    let drive = |letter: char, is_system: bool| greenc_core::models::DriveInfo {
+        root: PathBuf::from(format!("{letter}:\\")),
+        drive_letter: letter,
+        label: String::new(),
+        filesystem: "NTFS".to_string(),
+        total_bytes: 500 << 30,
+        free_bytes: 200 << 30,
+        is_system,
+        is_eligible: !is_system,
+        ineligible_reason: None,
+    };
+    MockVolumeApi::new(vec![drive('C', true), drive('D', false)])
+}
+
+fn mk_warm_cand(
+    tmp: &TempDir,
+    slug: &str,
+    label: &str,
+    source: PathBuf,
+    bytes: u64,
+    idle_days: u64,
+    processes: &[&str],
+) -> WarmCacheCandidate {
+    let target = tmp
+        .path()
+        .join("D_drive")
+        .join("GreenC")
+        .join("Relocated")
+        .join(format!("cache_{slug}"));
+    let proc_vec: Vec<String> = processes.iter().map(|s| (*s).to_string()).collect();
+    WarmCacheCandidate {
+        candidate: RelocationCandidate {
+            id: warm_cache_app_id(slug),
+            name: label.to_string(),
+            strategy: RelocationStrategyKind::Junction,
+            source_path: source,
+            default_target_path: target,
+            size_bytes: bytes,
+            file_count: 1,
+            is_locked: false,
+            locked_processes: proc_vec.clone(),
+            how_description: String::new(),
+            is_advanced: false,
+            is_eligible: true,
+            ineligible_reason: None,
+        },
+        heat: DirHeat {
+            heat: CacheHeat::Warm,
+            total_bytes: bytes,
+            file_count: 1,
+            newest_last_used: Some(SystemTime::now() - Duration::from_secs(idle_days * DAY)),
+            truncated: false,
+            is_link: false,
+        },
+        processes: proc_vec,
+        idle_days,
+    }
+}
+
+#[test]
+fn offload_warm_caches_stops_when_goal_budget_reached_and_runs_all_in_max_space() {
+    // 1. Goal mode stops after first candidate satisfies bytes_needed
+    {
+        let tmp = TempDir::new().unwrap();
+        let db = GreenCDb::open(tmp.path().join("greenc.db")).unwrap();
+        let reparse = MockReparsePointApi::new();
+        let s1 = tmp.path().join("C/discord/Cache");
+        let s2 = tmp.path().join("C/Slack/Cache");
+        fs::create_dir_all(&s1).unwrap();
+        fs::create_dir_all(&s2).unwrap();
+        fs::write(s1.join("a.bin"), vec![1u8; 4096]).unwrap();
+        fs::write(s2.join("b.bin"), vec![2u8; 4096]).unwrap();
+
+        let scan = WarmCacheScan {
+            candidates: vec![
+                mk_warm_cand(&tmp, "discord_cache", "Discord Cache", s1.clone(), 4096, 20, &["discord.exe"]),
+                mk_warm_cand(&tmp, "slack_cache", "Slack Cache", s2.clone(), 4096, 12, &["slack.exe"]),
+            ],
+            skipped: vec![],
+        };
+        let budget = GoalBudget {
+            mode: SweepMode::Goal,
+            clean_ratio: 0.80,
+            target_ratio: 0.75,
+            bytes_needed: 4096,
+        };
+
+        let report = execute_warm_cache_offload(
+            scan,
+            &[],
+            'D',
+            Some(&budget),
+            0,
+            &db,
+            &mock_volumes_cd(),
+            &reparse,
+            &MockProcessServiceProbe::new(),
+            &MockShellFolderApi::new(),
+            &TaskControl::new(),
+            |_, _, _, _, _, _| {},
+        );
+
+        assert_eq!(report.moved.len(), 1, "Goal mode must stop once budget reached");
+        assert_eq!(report.moved[0].candidate_id, "warm_cache_discord_cache");
+        assert_eq!(report.moved[0].record.status, RelocationStatus::Done);
+        assert!(reparse.is_reparse_point(&s1));
+        assert!(!reparse.is_reparse_point(&s2));
+    }
+
+    // 2. MaxSpace mode moves all eligible candidates
+    {
+        let tmp = TempDir::new().unwrap();
+        let db = GreenCDb::open(tmp.path().join("greenc.db")).unwrap();
+        let reparse = MockReparsePointApi::new();
+        let s1 = tmp.path().join("C/discord/Cache");
+        let s2 = tmp.path().join("C/Slack/Cache");
+        fs::create_dir_all(&s1).unwrap();
+        fs::create_dir_all(&s2).unwrap();
+        fs::write(s1.join("a.bin"), vec![1u8; 4096]).unwrap();
+        fs::write(s2.join("b.bin"), vec![2u8; 4096]).unwrap();
+
+        let scan = WarmCacheScan {
+            candidates: vec![
+                mk_warm_cand(&tmp, "discord_cache", "Discord Cache", s1.clone(), 4096, 20, &["discord.exe"]),
+                mk_warm_cand(&tmp, "slack_cache", "Slack Cache", s2.clone(), 4096, 12, &["slack.exe"]),
+            ],
+            skipped: vec![],
+        };
+        let budget = GoalBudget {
+            mode: SweepMode::MaxSpace,
+            clean_ratio: 0.80,
+            target_ratio: 0.75,
+            bytes_needed: 4096,
+        };
+
+        let report = execute_warm_cache_offload(
+            scan,
+            &[],
+            'D',
+            Some(&budget),
+            0,
+            &db,
+            &mock_volumes_cd(),
+            &reparse,
+            &MockProcessServiceProbe::new(),
+            &MockShellFolderApi::new(),
+            &TaskControl::new(),
+            |_, _, _, _, _, _| {},
+        );
+
+        assert_eq!(report.moved.len(), 2, "MaxSpace mode must offload all candidates");
+        assert_eq!(report.total_moved_bytes, 8192);
+        assert!(reparse.is_reparse_point(&s1));
+        assert!(reparse.is_reparse_point(&s2));
+    }
+}
+
+#[test]
+fn offload_warm_caches_filters_overlaps_and_records_locked_apps() {
+    let tmp = TempDir::new().unwrap();
+    let db = GreenCDb::open(tmp.path().join("greenc.db")).unwrap();
+    let reparse = MockReparsePointApi::new();
+    let s1 = tmp.path().join("C/discord/Cache");
+    let s2 = tmp.path().join("C/Slack/Cache");
+    fs::create_dir_all(&s1).unwrap();
+    fs::create_dir_all(&s2).unwrap();
+    fs::write(s1.join("a.bin"), vec![1u8; 1024]).unwrap();
+    fs::write(s2.join("b.bin"), vec![2u8; 1024]).unwrap();
+
+    // s1 overlaps an already-relocated parent `C/discord`; s2's app starts running TOCTOU.
+    let active_relocs = vec![tmp.path().join("C/discord")];
+    let proc_probe = MockProcessServiceProbe::new();
+    proc_probe.set_process_running("slack.exe", true);
+
+    let scan = WarmCacheScan {
+        candidates: vec![
+            mk_warm_cand(&tmp, "discord_cache", "Discord Cache", s1.clone(), 1024, 20, &["discord.exe"]),
+            mk_warm_cand(&tmp, "slack_cache", "Slack Cache", s2.clone(), 1024, 15, &["slack.exe"]),
+        ],
+        skipped: vec![SkippedWarmCache {
+            slug: "chrome_cache".to_string(),
+            label: "Google Chrome Cache".to_string(),
+            path: tmp.path().join("C/Chrome/Cache"),
+            bytes: 30 * 1024 * 1024,
+            idle_days: Some(14),
+            kind: WarmCacheSkipKind::Locked,
+            processes: vec!["chrome.exe".to_string()],
+            reason: "Cần đóng chrome.exe trước khi chuyển cache".to_string(),
+        }],
+    };
+
+    let report = execute_warm_cache_offload(
+        scan,
+        &active_relocs,
+        'D',
+        None,
+        0,
+        &db,
+        &mock_volumes_cd(),
+        &reparse,
+        &proc_probe,
+        &MockShellFolderApi::new(),
+        &TaskControl::new(),
+        |_, _, _, _, _, _| {},
+    );
+
+    assert!(report.moved.is_empty());
+    assert!(!reparse.is_reparse_point(&s1));
+    assert!(!reparse.is_reparse_point(&s2));
+    assert_eq!(report.skipped_locked.len(), 2);
+    assert!(report
+        .skipped_locked
+        .iter()
+        .any(|l| l.app_id == "warm_cache_chrome_cache"));
+    assert!(report
+        .skipped_locked
+        .iter()
+        .any(|l| l.app_id == "warm_cache_slack_cache"));
 }

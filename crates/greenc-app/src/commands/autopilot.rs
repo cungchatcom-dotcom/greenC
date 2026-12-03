@@ -12,12 +12,13 @@
 use crate::state::{AppState, TaskProgressEvent};
 use chrono::Utc;
 use greenc_core::cache_heat::{
-    CacheCleanAgeMode, DEFAULT_COLD_CACHE_MIN_DAYS, DEFAULT_HOT_CACHE_MAX_DAYS,
+    CacheCleanAgeMode, CacheHeatPolicy, DEFAULT_COLD_CACHE_MIN_DAYS, DEFAULT_HOT_CACHE_MAX_DAYS,
 };
 use greenc_core::config::{default_vault_dir, MIN_VAULT_RESERVE_BYTES};
 use greenc_core::models::{CleanCandidate, RegenerableCacheMode};
 use greenc_core::task::TaskControl;
 use greenc_platform::app_lifecycle::{AppLifecycleApi, AppShutdownSession, NativeAppLifecycleApi};
+use greenc_platform::dev_tools::NativeDevToolProbe;
 use greenc_platform::traits::{
     NativeCompactionApi, NativeFileLockProbe, NativeProcessServiceProbe, NativeReparsePointApi,
     NativeShellFolderApi, NativeWin32VolumeApi, ProcessServiceProbe, Win32VolumeApi, WofAlgorithm,
@@ -35,6 +36,10 @@ use greenc_relocate::candidate::CandidateScanner;
 use greenc_relocate::compress::InPlaceCompactor;
 use greenc_relocate::known_folders::KnownFolderService;
 use greenc_relocate::mover::{MoveOptions, TransactionalMover};
+use greenc_relocate::warm_cache::{
+    discover_warm_cache_candidates, execute_warm_cache_offload, warm_cache_processes_for_app_id,
+    WarmCacheEnv,
+};
 use greenc_relocate::zalo_move::{is_zalo_auto_move_supported, ZaloMoveOptions, ZaloRelocator};
 use greenc_scanner::installed_apps::{discover_unused_apps, InstalledAppSuggestion};
 use greenc_scanner::zalo::{discover_zalo_installation, ZaloDiscoveryOptions, ZALO_PROCESS_NAMES};
@@ -128,6 +133,10 @@ pub struct MakeGreenReportDto {
 fn known_process_names_for_app_id(app_id: &str) -> Vec<String> {
     if app_id.eq_ignore_ascii_case("zalo") {
         return ZALO_PROCESS_NAMES.iter().map(|s| s.to_string()).collect();
+    }
+    let warm_procs = warm_cache_processes_for_app_id(app_id);
+    if !warm_procs.is_empty() {
+        return warm_procs;
     }
     for entry in greenc_relocate::catalog::get_app_catalog() {
         if entry.app_id.eq_ignore_ascii_case(app_id) {
@@ -582,6 +591,7 @@ pub async fn make_green_now(
         let mut relocated_bytes = 0u64;
         let mut freed_so_far = 0u64;
         let mut stopped_at_tier: u8 = 1;
+        let mut relocated_paths_done: HashSet<String> = HashSet::new();
 
         // ── Tier 1: Pure Junk (least important, genuinely disposable) ────
         if !task_ctrl.is_cancelled() {
@@ -811,10 +821,143 @@ pub async fn make_green_now(
                     }
                 }
             }
+
+            // ── Tier 2b: Warm Cache Offload to Secondary Fixed NTFS Drive (Windows) ──
+            if !task_ctrl.is_cancelled() && !budget.is_reached(freed_so_far) {
+                if let Some(bdrv) = backup_drive {
+                    if cfg!(windows) {
+                        let mut active_relocs: Vec<PathBuf> =
+                            relocated_paths_done.iter().map(PathBuf::from).collect();
+                        for rec in state_inner
+                            .db
+                            .list_relocations(Some("done"))
+                            .unwrap_or_default()
+                        {
+                            active_relocs.push(rec.source_path);
+                        }
+                        let dev_probe = NativeDevToolProbe;
+                        let warm_scan = discover_warm_cache_candidates(
+                            &WarmCacheEnv::from_process_env(),
+                            bdrv,
+                            &CacheHeatPolicy::default(),
+                            SystemTime::now(),
+                            &task_ctrl,
+                            &reparse_api,
+                            &lock_probe,
+                            &proc_probe,
+                            &dev_probe,
+                        );
+                        let total_warm_bytes: u64 = warm_scan
+                            .candidates
+                            .iter()
+                            .map(|c| c.candidate.size_bytes)
+                            .fold(0u64, u64::saturating_add);
+                        let st_prog = state_inner.clone();
+                        let tid = task_id_worker.clone();
+                        let mut last_idx: usize = 0;
+                        let mut prev_item_size: u64 = 0;
+                        let mut done_base: u64 = 0;
+                        let mut last_emit = Instant::now()
+                            .checked_sub(Duration::from_millis(200))
+                            .unwrap_or_else(Instant::now);
+
+                        let offload_report = execute_warm_cache_offload(
+                            warm_scan,
+                            &active_relocs,
+                            bdrv,
+                            Some(&budget),
+                            freed_so_far,
+                            &state_inner.db,
+                            &vol_api,
+                            &reparse_api,
+                            &proc_probe,
+                            &shell_api,
+                            &task_ctrl,
+                            move |idx, total_items, item, done_b, done_f, rel_file| {
+                                if idx != last_idx {
+                                    if last_idx > 0 {
+                                        done_base = done_base.saturating_add(prev_item_size);
+                                    }
+                                    last_idx = idx;
+                                    prev_item_size = item.candidate.size_bytes;
+                                }
+                                if last_emit.elapsed() < Duration::from_millis(100) {
+                                    return;
+                                }
+                                last_emit = Instant::now();
+                                let cur = done_base.saturating_add(done_b);
+                                let pct = 48
+                                    + (((cur as f64 / total_warm_bytes.max(1) as f64) * 4.0)
+                                        as u32);
+                                st_prog.emit_progress(&TaskProgressEvent {
+                                    task_id: tid.clone(),
+                                    kind: "make_green".to_string(),
+                                    state: "running".to_string(),
+                                    percent: pct.min(51),
+                                    phase: "tier2".to_string(),
+                                    title: format!(
+                                        "Tầng 2b ({idx}/{total_items}): Đang chuyển {} sang {bdrv}:\\",
+                                        item.candidate.name
+                                    ),
+                                    detail: rel_file.to_string(),
+                                    done_files: done_f,
+                                    total_files: item.candidate.file_count,
+                                    done_bytes: cur,
+                                    total_bytes: total_warm_bytes,
+                                    throughput_bps: 0,
+                                    eta_seconds: 0,
+                                });
+                            },
+                        );
+
+                        let t2b_detail = state_inner.catalog.tr(
+                            &ui_lang,
+                            "Tầng 2 · Chuyển cache ấm sang ổ phụ (giữ liên kết)",
+                            &[],
+                        );
+                        for moved in offload_report.moved {
+                            relocated_paths_done
+                                .insert(moved.source_path.to_string_lossy().to_lowercase());
+                            relocated_bytes = relocated_bytes.saturating_add(moved.bytes_moved);
+                            freed_so_far = freed_so_far.saturating_add(moved.bytes_moved);
+                            if moved.bytes_moved > 0 {
+                                let now_utc = Utc::now();
+                                let _ = state_inner.db.record_savings_event(&SavingsEventInput {
+                                    timestamp: now_utc.to_rfc3339(),
+                                    event_date: now_utc.format("%Y-%m-%d").to_string(),
+                                    source_kind: "relocate".to_string(),
+                                    source_ref: moved
+                                        .record
+                                        .id
+                                        .map(|i| i.to_string())
+                                        .unwrap_or_default(),
+                                    app_name: moved.label.clone(),
+                                    category: "relocate".to_string(),
+                                    bytes_freed: moved.bytes_moved,
+                                    drive_letter: sys_letter.to_string(),
+                                });
+                                actions.push(MakeGreenActionItemDto {
+                                    name: moved.label,
+                                    action_kind: "relocate".to_string(),
+                                    bytes_freed: moved.bytes_moved,
+                                    detail: Some(t2b_detail.clone()),
+                                });
+                            }
+                        }
+                        skipped_locked.extend(offload_report.skipped_locked);
+                        warnings.extend(offload_report.warnings);
+                    }
+                } else if sweep_mode == SweepMode::Goal {
+                    warnings.push(state_inner.catalog.tr(
+                        &ui_lang,
+                        "Không có ổ phụ cố định NTFS — giữ nguyên cache ấm (7–30 ngày) trên ổ chính để ứng dụng chạy mượt.",
+                        &[],
+                    ));
+                }
+            }
         }
 
         // ── Tier 3: Deep Per-App Pass (WOF Compact + Relocate, LRU First) ──
-        let mut relocated_paths_done: HashSet<String> = HashSet::new();
         if !task_ctrl.is_cancelled()
             && sweep_mode != SweepMode::Light
             && !budget.is_reached(freed_so_far)

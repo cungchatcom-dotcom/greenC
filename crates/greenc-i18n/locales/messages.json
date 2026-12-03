@@ -577,5 +577,7 @@
   "Bao gồm cache ấm (7–30 ngày)",
   "Cache nóng (< 7 ngày) luôn được giữ lại để ứng dụng chạy mượt; mặc định chỉ dọn cache nguội (≥ 30 ngày).",
   "Tầng 2 · Xóa cache nguội (≥ 30 ngày)",
-  "Tầng 2 · Xóa cache nguội & ấm (≥ 7 ngày)"
+  "Tầng 2 · Xóa cache nguội & ấm (≥ 7 ngày)",
+  "Tầng 2 · Chuyển cache ấm sang ổ phụ (giữ liên kết)",
+  "Không có ổ phụ cố định NTFS — giữ nguyên cache ấm (7–30 ngày) trên ổ chính để ứng dụng chạy mượt."
 ]

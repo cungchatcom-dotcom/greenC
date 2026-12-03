@@ -818,5 +818,7 @@
   "Bao gồm cache ấm (7–30 ngày)": "Include warm caches (7–30 days)",
   "Cache nóng (< 7 ngày) luôn được giữ lại để ứng dụng chạy mượt; mặc định chỉ dọn cache nguội (≥ 30 ngày).": "Hot caches (< 7 days) are always kept for app speed; only cold caches (≥ 30 days) are cleaned by default.",
   "Tầng 2 · Xóa cache nguội (≥ 30 ngày)": "Tier 2 · Clean cold caches (≥ 30 days)",
-  "Tầng 2 · Xóa cache nguội & ấm (≥ 7 ngày)": "Tier 2 · Clean cold & warm caches (≥ 7 days)"
+  "Tầng 2 · Xóa cache nguội & ấm (≥ 7 ngày)": "Tier 2 · Clean cold & warm caches (≥ 7 days)",
+  "Tầng 2 · Chuyển cache ấm sang ổ phụ (giữ liên kết)": "Tier 2 · Offload warm caches to secondary drive (keep link)",
+  "Không có ổ phụ cố định NTFS — giữ nguyên cache ấm (7–30 ngày) trên ổ chính để ứng dụng chạy mượt.": "No fixed secondary NTFS drive — keeping warm caches (7–30 days) on the primary drive for app speed."
 }

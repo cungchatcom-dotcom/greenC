@@ -3,13 +3,19 @@
 //! All decision logic (catalog construction, heat gating, threshold filtering, lock/process/dev-tool
 //! checks, and LRU-first ordering) is pure/injectable so it compiles and is unit-tested on all OSes.
 
+use crate::autopilot::{overlaps_active_relocation, GoalBudget, LockedAppSummary};
 use crate::candidate::{CandidateQualificationEngine, RelocationCandidate};
+use crate::mover::{MoveOptions, TransactionalMover};
 use greenc_core::cache_heat::{CacheHeat, CacheHeatPolicy, WARM_CACHE_OFFLOAD_MIN_BYTES};
 use greenc_core::config::{is_protected_browser_user_data_path, is_windows_apps_or_packages_path};
-use greenc_core::models::RelocationStrategyKind;
+use greenc_core::error::GreenCError;
+use greenc_core::models::{RelocationRecord, RelocationStrategyKind};
 use greenc_core::task::TaskControl;
 use greenc_platform::dev_tools::{BusyToolsStatus, DevTool, DevToolProbe};
-use greenc_platform::traits::{FileLockProbe, ProcessServiceProbe, ReparsePointApi};
+use greenc_platform::traits::{
+    FileLockProbe, ProcessServiceProbe, ReparsePointApi, ShellFolderApi, Win32VolumeApi,
+};
+use greenc_storage::db::GreenCDb;
 use greenc_vault::{measure_cache_dir_heat, DirHeat};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -722,4 +728,132 @@ pub fn discover_warm_cache_entries(
         candidates,
         skipped,
     }
+}
+
+/// Summary of a single Warm cache successfully offloaded behind an NTFS Junction.
+#[derive(Debug, Clone)]
+pub struct WarmCacheMovedItem {
+    pub record: RelocationRecord,
+    pub candidate_id: String,
+    pub label: String,
+    pub source_path: PathBuf,
+    pub target_path: PathBuf,
+    pub bytes_moved: u64,
+}
+
+/// Aggregated outcome of a Warm-cache offload run (Tier 2b, CleanupPage, or CLI).
+#[derive(Debug, Clone, Default)]
+pub struct WarmCacheOffloadReport {
+    pub moved: Vec<WarmCacheMovedItem>,
+    pub skipped_locked: Vec<LockedAppSummary>,
+    pub warnings: Vec<String>,
+    pub total_moved_bytes: u64,
+}
+
+/// Relocates Warm cache candidates LRU-first using [`TransactionalMover::relocate_junction_with_file`],
+/// filtering out any candidate overlapping `active_relocation_paths`, stopping early when `budget`
+/// is reached (in `Goal` mode), and surfacing locked/running apps as `skipped_locked`.
+#[allow(clippy::too_many_arguments)]
+pub fn execute_warm_cache_offload<F>(
+    scan: WarmCacheScan,
+    active_relocation_paths: &[PathBuf],
+    target_drive: char,
+    budget: Option<&GoalBudget>,
+    initial_freed_bytes: u64,
+    db: &GreenCDb,
+    volume_api: &dyn Win32VolumeApi,
+    reparse_api: &dyn ReparsePointApi,
+    proc_probe: &dyn ProcessServiceProbe,
+    shell_api: &dyn ShellFolderApi,
+    ctrl: &TaskControl,
+    mut on_progress: F,
+) -> WarmCacheOffloadReport
+where
+    F: FnMut(usize, usize, &WarmCacheCandidate, u64, u64, &str),
+{
+    let mut report = WarmCacheOffloadReport::default();
+
+    for skipped in scan.skipped {
+        if matches!(
+            skipped.kind,
+            WarmCacheSkipKind::Locked | WarmCacheSkipKind::DevToolBusy
+        ) {
+            report.skipped_locked.push(LockedAppSummary {
+                app_id: warm_cache_app_id(&skipped.slug),
+                app_name: skipped.label,
+                size_bytes: skipped.bytes,
+                process_names: skipped.processes,
+                reason: skipped.reason,
+            });
+        }
+    }
+
+    let mut active_paths: Vec<PathBuf> = active_relocation_paths.to_vec();
+    let eligible: Vec<WarmCacheCandidate> = scan
+        .candidates
+        .into_iter()
+        .filter(|item| !overlaps_active_relocation(&item.candidate.source_path, &active_paths))
+        .collect();
+
+    let total_items = eligible.len();
+    let mut freed_so_far = initial_freed_bytes;
+
+    for (idx, item) in eligible.into_iter().enumerate() {
+        if ctrl.is_cancelled() || budget.is_some_and(|b| b.is_reached(freed_so_far)) {
+            break;
+        }
+        if overlaps_active_relocation(&item.candidate.source_path, &active_paths) {
+            continue;
+        }
+
+        let res = TransactionalMover::relocate_junction_with_file(
+            &item.candidate,
+            MoveOptions {
+                target_drive,
+                custom_target_path: None,
+            },
+            db,
+            volume_api,
+            reparse_api,
+            proc_probe,
+            shell_api,
+            ctrl,
+            |done_b, done_f, rel_file| {
+                on_progress(idx + 1, total_items, &item, done_b, done_f, rel_file);
+            },
+        );
+
+        match res {
+            Ok(rec) => {
+                let bytes = rec.size_bytes;
+                active_paths.push(item.candidate.source_path.clone());
+                freed_so_far = freed_so_far.saturating_add(bytes);
+                report.total_moved_bytes = report.total_moved_bytes.saturating_add(bytes);
+                report.moved.push(WarmCacheMovedItem {
+                    candidate_id: item.candidate.id,
+                    label: item.candidate.name,
+                    source_path: item.candidate.source_path,
+                    target_path: rec.target_path.clone(),
+                    bytes_moved: bytes,
+                    record: rec,
+                });
+            }
+            Err(GreenCError::FileLocked { reason, .. }) => {
+                report.skipped_locked.push(LockedAppSummary {
+                    app_id: item.candidate.id,
+                    app_name: item.candidate.name,
+                    size_bytes: item.candidate.size_bytes,
+                    process_names: item.processes,
+                    reason,
+                });
+            }
+            Err(e) => {
+                report
+                    .warnings
+                    .push(format!("Bỏ qua chuyển cache ấm {}: {e}", item.candidate.name));
+            }
+        }
+    }
+
+    report
 }
