@@ -1,19 +1,29 @@
 //! Safe cleanup commands and candidate evaluation (Tasks T030, T036).
 
 use crate::state::{AppState, TaskProgressEvent};
-use greenc_core::cache_heat::CacheCleanAgeMode;
+use greenc_core::cache_heat::{CacheCleanAgeMode, CacheHeatPolicy};
 use greenc_core::config::{default_vault_dir, sandbox_demo_dir, MIN_VAULT_RESERVE_BYTES};
 use greenc_core::task::TaskControl;
+use greenc_platform::dev_tools::NativeDevToolProbe;
 use greenc_platform::handle::NativeFileLockProbe;
-use greenc_platform::volume::NativeWin32VolumeApi;
+use greenc_platform::traits::{
+    NativeProcessServiceProbe, NativeReparsePointApi, NativeShellFolderApi,
+};
+use greenc_platform::volume::{list_drives_native, recommend_drive_info, NativeWin32VolumeApi};
+use greenc_relocate::autopilot::overlaps_active_relocation;
+use greenc_relocate::warm_cache::{
+    discover_warm_cache_candidates, execute_warm_cache_offload, parse_windows_drive_letter,
+    validate_warm_cache_target_drive, warm_cache_app_id, WarmCacheEnv, WarmCacheSkipKind,
+};
 use greenc_vault::archiver::{ArchiveOptions, ArchiverPipeline};
 use greenc_vault::canary::CanaryVerifier;
 use greenc_vault::cleanup::{CleanupOptions, DeletionMethod, SafeCleaner};
 use greenc_vault::profiles::PresetProfiles;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 use tauri::State;
 
 /// Discovered cleanup candidate proposal presented to the user.
@@ -634,4 +644,406 @@ pub async fn control_task(
     state: State<'_, AppState>,
 ) -> std::result::Result<bool, String> {
     Ok(state.control_task(&task_id, &action))
+}
+
+/// DTO describing a Warm cache (7-30 days idle) candidate or locked item for CleanupPage offload.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WarmCacheOffloadCandidateDto {
+    pub id: String,
+    pub label: String,
+    pub path: String,
+    pub bytes: u64,
+    pub idle_days: u64,
+    pub skipped_reason: Option<String>,
+}
+
+/// Result for a single offloaded Warm cache directory.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WarmCacheOffloadItemResultDto {
+    pub id: String,
+    pub label: String,
+    pub target_path: String,
+    pub moved_bytes: u64,
+}
+
+/// Aggregated report returned after offloading selected Warm caches to a fixed NTFS drive.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WarmCacheOffloadReportDto {
+    pub task_id: String,
+    pub target_drive: String,
+    pub moved_count: usize,
+    pub total_moved_bytes: u64,
+    pub moved_items: Vec<WarmCacheOffloadItemResultDto>,
+    pub skipped_locked_count: usize,
+    pub warnings: Vec<String>,
+}
+
+fn extract_source_drive_letter(path: &Path, fallback: char) -> char {
+    let raw = path.to_string_lossy();
+    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    let mut chars = stripped.chars();
+    match (chars.next(), chars.next()) {
+        (Some(letter), Some(':')) if letter.is_ascii_alphabetic() => letter.to_ascii_uppercase(),
+        _ => fallback.to_ascii_uppercase(),
+    }
+}
+
+fn resolve_secondary_ntfs_drive(
+    target_drive: Option<&str>,
+    state: &AppState,
+    vol_api: &NativeWin32VolumeApi,
+    require_target: bool,
+) -> std::result::Result<Option<(char, char)>, String> {
+    let drives = list_drives_native().unwrap_or_default();
+    let sys_letter = drives
+        .iter()
+        .find(|d| d.is_system)
+        .map(|d| d.drive_letter)
+        .unwrap_or('C');
+
+    if let Some(raw) = target_drive {
+        let letter = parse_windows_drive_letter(raw)
+            .ok_or_else(|| format!("Ổ đĩa đích không hợp lệ: '{raw}' (ví dụ: D:)"))?;
+        let valid = validate_warm_cache_target_drive(letter, sys_letter, vol_api)
+            .map_err(|e| e.to_string())?;
+        return Ok(Some((valid, sys_letter)));
+    }
+
+    let configured = state
+        .settings()
+        .get_data_root()
+        .ok()
+        .flatten()
+        .and_then(|p| {
+            p.to_string_lossy()
+                .chars()
+                .next()
+                .filter(|c| c.is_ascii_alphabetic())
+        })
+        .map(|c| c.to_ascii_uppercase())
+        .filter(|c| {
+            drives
+                .iter()
+                .any(|d| d.drive_letter == *c && d.is_eligible && !d.is_system)
+        });
+
+    let candidate_drive = configured.or_else(|| {
+        recommend_drive_info(&drives)
+            .filter(|d| d.is_eligible && !d.is_system)
+            .map(|d| d.drive_letter)
+    });
+
+    match candidate_drive {
+        Some(letter) => match validate_warm_cache_target_drive(letter, sys_letter, vol_api) {
+            Ok(valid) => Ok(Some((valid, sys_letter))),
+            Err(e) if require_target => Err(e.to_string()),
+            Err(_) => Ok(None),
+        },
+        None if require_target => Err(
+            "Không tìm thấy ổ đĩa phụ cố định NTFS khả dụng để chuyển cache ấm.".to_string(),
+        ),
+        None => Ok(None),
+    }
+}
+
+/// Scans allowlisted Warm caches (7-30 days idle, >= 20 MiB) eligible for NTFS Junction offload.
+#[tauri::command]
+pub async fn scan_warm_cache_offload_candidates(
+    target_drive: Option<String>,
+    state: State<'_, AppState>,
+) -> std::result::Result<Vec<WarmCacheOffloadCandidateDto>, String> {
+    if !cfg!(windows) {
+        if target_drive.is_some() {
+            return Err(
+                "Tính năng chuyển cache ấm bằng NTFS Junction chỉ hỗ trợ Windows trong phiên bản này."
+                    .to_string(),
+            );
+        }
+        return Ok(Vec::new());
+    }
+
+    let state_inner = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let vol_api = NativeWin32VolumeApi;
+        let Some((drive_char, sys_letter)) = resolve_secondary_ntfs_drive(
+            target_drive.as_deref(),
+            &state_inner,
+            &vol_api,
+            false,
+        )?
+        else {
+            return Ok(Vec::new());
+        };
+
+        let task_ctrl = TaskControl::new();
+        let reparse_api = NativeReparsePointApi;
+        let lock_probe = NativeFileLockProbe;
+        let proc_probe = NativeProcessServiceProbe;
+        let dev_probe = NativeDevToolProbe;
+
+        let active_relocs: Vec<PathBuf> = state_inner
+            .db
+            .list_relocations(Some("done"))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| r.source_path)
+            .collect();
+
+        let scan = discover_warm_cache_candidates(
+            &WarmCacheEnv::from_process_env(),
+            drive_char,
+            &CacheHeatPolicy::default(),
+            SystemTime::now(),
+            &task_ctrl,
+            &reparse_api,
+            &lock_probe,
+            &proc_probe,
+            &dev_probe,
+        );
+
+        let mut dtos = Vec::new();
+        for item in scan.candidates {
+            if overlaps_active_relocation(&item.candidate.source_path, &active_relocs) {
+                continue;
+            }
+            let src_drive = extract_source_drive_letter(&item.candidate.source_path, sys_letter);
+            if src_drive == drive_char {
+                continue;
+            }
+            dtos.push(WarmCacheOffloadCandidateDto {
+                id: item.candidate.id,
+                label: item.candidate.name,
+                path: item.candidate.source_path.to_string_lossy().to_string(),
+                bytes: item.candidate.size_bytes,
+                idle_days: item.idle_days,
+                skipped_reason: None,
+            });
+        }
+
+        for skipped in scan.skipped {
+            if !matches!(
+                skipped.kind,
+                WarmCacheSkipKind::Locked | WarmCacheSkipKind::DevToolBusy
+            ) {
+                continue;
+            }
+            if overlaps_active_relocation(&skipped.path, &active_relocs) {
+                continue;
+            }
+            let src_drive = extract_source_drive_letter(&skipped.path, sys_letter);
+            if src_drive == drive_char {
+                continue;
+            }
+            dtos.push(WarmCacheOffloadCandidateDto {
+                id: warm_cache_app_id(&skipped.slug),
+                label: skipped.label,
+                path: skipped.path.to_string_lossy().to_string(),
+                bytes: skipped.bytes,
+                idle_days: skipped.idle_days.unwrap_or(0),
+                skipped_reason: Some(skipped.reason),
+            });
+        }
+
+        Ok(dtos)
+    })
+    .await
+    .map_err(|e| format!("Warm cache scan task failed: {e}"))?
+}
+
+/// Offloads selected Warm cache directories to a fixed NTFS secondary drive behind NTFS Junctions.
+#[tauri::command]
+pub async fn offload_warm_caches(
+    candidate_ids: Vec<String>,
+    target_drive: Option<String>,
+    state: State<'_, AppState>,
+) -> std::result::Result<WarmCacheOffloadReportDto, String> {
+    if !cfg!(windows) {
+        return Err(
+            "Tính năng chuyển cache ấm bằng NTFS Junction chỉ hỗ trợ Windows trong phiên bản này."
+                .to_string(),
+        );
+    }
+    if candidate_ids.is_empty() {
+        return Err("Chưa chọn mục cache ấm nào để chuyển.".to_string());
+    }
+
+    let task_id = format!("warm-cache-offload-{}", chrono::Utc::now().timestamp_millis());
+    let task_ctrl = Arc::new(TaskControl::new());
+    state.register_task(task_id.clone(), Arc::clone(&task_ctrl));
+
+    let state_inner = state.inner().clone();
+    let task_id_worker = task_id.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let vol_api = NativeWin32VolumeApi;
+        let (drive_char, sys_letter) = resolve_secondary_ntfs_drive(
+            target_drive.as_deref(),
+            &state_inner,
+            &vol_api,
+            true,
+        )?
+        .ok_or_else(|| {
+            "Không tìm thấy ổ đĩa phụ cố định NTFS khả dụng để chuyển cache ấm.".to_string()
+        })?;
+
+        let reparse_api = NativeReparsePointApi;
+        let lock_probe = NativeFileLockProbe;
+        let proc_probe = NativeProcessServiceProbe;
+        let shell_api = NativeShellFolderApi;
+        let dev_probe = NativeDevToolProbe;
+
+        let active_relocs: Vec<PathBuf> = state_inner
+            .db
+            .list_relocations(Some("done"))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| r.source_path)
+            .collect();
+
+        let selected_set: HashSet<String> = candidate_ids.into_iter().collect();
+        let mut scan = discover_warm_cache_candidates(
+            &WarmCacheEnv::from_process_env(),
+            drive_char,
+            &CacheHeatPolicy::default(),
+            SystemTime::now(),
+            &task_ctrl,
+            &reparse_api,
+            &lock_probe,
+            &proc_probe,
+            &dev_probe,
+        );
+        scan.candidates
+            .retain(|c| selected_set.contains(&c.candidate.id));
+        scan.skipped
+            .retain(|s| selected_set.contains(&warm_cache_app_id(&s.slug)));
+
+        for item in &scan.candidates {
+            let src_drive = extract_source_drive_letter(&item.candidate.source_path, sys_letter);
+            validate_warm_cache_target_drive(drive_char, src_drive, &vol_api)
+                .map_err(|e| e.to_string())?;
+        }
+
+        let grand_total_bytes: u64 = scan
+            .candidates
+            .iter()
+            .map(|c| c.candidate.size_bytes)
+            .fold(0u64, u64::saturating_add);
+        let st_prog = state_inner.clone();
+        let tid = task_id_worker.clone();
+        let mut last_idx: usize = 0;
+        let mut prev_item_size: u64 = 0;
+        let mut done_base: u64 = 0;
+        let mut last_emit = Instant::now()
+            .checked_sub(Duration::from_millis(200))
+            .unwrap_or_else(Instant::now);
+
+        let offload_report = execute_warm_cache_offload(
+            scan,
+            &active_relocs,
+            drive_char,
+            None,
+            0,
+            &state_inner.db,
+            &vol_api,
+            &reparse_api,
+            &proc_probe,
+            &shell_api,
+            &task_ctrl,
+            move |idx, total_items, item, done_b, done_f, rel_file| {
+                if idx != last_idx {
+                    if last_idx > 0 {
+                        done_base = done_base.saturating_add(prev_item_size);
+                    }
+                    last_idx = idx;
+                    prev_item_size = item.candidate.size_bytes;
+                }
+                if last_emit.elapsed() < Duration::from_millis(100) {
+                    return;
+                }
+                last_emit = Instant::now();
+                let cur = done_base.saturating_add(done_b);
+                let pct = if grand_total_bytes > 0 {
+                    (((cur as f64 / grand_total_bytes as f64) * 98.0) as u32).min(99)
+                } else {
+                    ((idx * 95) / total_items.max(1)) as u32
+                };
+                st_prog.emit_progress(&TaskProgressEvent {
+                    task_id: tid.clone(),
+                    kind: "relocate_batch".to_string(),
+                    state: "running".to_string(),
+                    percent: pct,
+                    phase: "moving".to_string(),
+                    title: format!("Đang chuyển ({idx}/{total_items}) {}", item.candidate.name),
+                    detail: rel_file.to_string(),
+                    done_files: done_f,
+                    total_files: item.candidate.file_count,
+                    done_bytes: cur,
+                    total_bytes: grand_total_bytes,
+                    throughput_bps: 0,
+                    eta_seconds: 0,
+                });
+            },
+        );
+
+        let mut moved_items = Vec::new();
+        for moved in offload_report.moved {
+            if moved.bytes_moved > 0 {
+                let now_utc = chrono::Utc::now();
+                let _ = state_inner
+                    .db
+                    .record_savings_event(&greenc_storage::SavingsEventInput {
+                        timestamp: now_utc.to_rfc3339(),
+                        event_date: now_utc.format("%Y-%m-%d").to_string(),
+                        source_kind: "relocate".to_string(),
+                        source_ref: moved.record.id.map(|i| i.to_string()).unwrap_or_default(),
+                        app_name: moved.label.clone(),
+                        category: "relocate".to_string(),
+                        bytes_freed: moved.bytes_moved,
+                        drive_letter: sys_letter.to_string(),
+                    });
+            }
+            moved_items.push(WarmCacheOffloadItemResultDto {
+                id: moved.candidate_id,
+                label: moved.label,
+                target_path: moved.target_path.to_string_lossy().to_string(),
+                moved_bytes: moved.bytes_moved,
+            });
+        }
+
+        let moved_count = moved_items.len();
+        state_inner.emit_progress(&TaskProgressEvent {
+            task_id: task_id_worker.clone(),
+            kind: "relocate_batch".to_string(),
+            state: if task_ctrl.is_cancelled() {
+                "cancelled"
+            } else {
+                "completed"
+            }
+            .to_string(),
+            percent: 100,
+            phase: "completed".to_string(),
+            title: "Hoàn tất chuyển cache ấm sang ổ phụ".to_string(),
+            detail: format!("Đã chuyển {moved_count} mục sang {drive_char}:\\"),
+            done_files: moved_count as u64,
+            total_files: moved_count as u64,
+            done_bytes: offload_report.total_moved_bytes,
+            total_bytes: grand_total_bytes,
+            throughput_bps: 0,
+            eta_seconds: 0,
+        });
+
+        Ok(WarmCacheOffloadReportDto {
+            task_id: task_id_worker,
+            target_drive: drive_char.to_string(),
+            moved_count,
+            total_moved_bytes: offload_report.total_moved_bytes,
+            moved_items,
+            skipped_locked_count: offload_report.skipped_locked.len(),
+            warnings: offload_report.warnings,
+        })
+    })
+    .await
+    .map_err(|e| format!("Warm cache offload task failed: {e}"))?;
+
+    state.unregister_task(&task_id);
+    result
 }

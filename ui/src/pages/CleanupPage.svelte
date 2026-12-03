@@ -2,6 +2,7 @@
 <script module lang="ts">
   // Groups the user unticked. Only their own clicks change this, whatever list is shown.
   const unticked = new Set<string>();
+  const untickedWarm = new Set<string>();
 </script>
 
 <script lang="ts">
@@ -10,10 +11,14 @@
   import { taskStore } from '$lib/tasks.svelte';
   import { t, formatSize } from '$lib/i18n.svelte';
   import {
+    getBootstrapState,
     scanCleanupCandidates,
     executeCleanup,
+    scanWarmCacheOffloadCandidates,
+    offloadWarmCaches,
     type CleanupCandidateDto,
     type CleanupReportDto,
+    type WarmCacheOffloadCandidateDto,
   } from '$lib/api';
   import UpdateStatus from '$lib/components/UpdateStatus.svelte';
   import { createLoader } from '$lib/cache';
@@ -63,6 +68,22 @@
 
   let cleanupReport = $state<CleanupReportDto | null>(null);
   let showReportModal = $state(false);
+
+  // Warm-cache offload (Windows fixed secondary NTFS drive only)
+  let secondaryDrive = $state<string | null>(null);
+  let warmCandidates = $state<WarmCacheOffloadCandidateDto[]>([]);
+  let selectedWarmIds = $state<string[]>([]);
+  let isOffloadingWarm = $state(false);
+
+  let selectableWarmCandidates = $derived(
+    warmCandidates.filter((c) => !c.skipped_reason)
+  );
+  let selectedWarmCandidates = $derived(
+    selectableWarmCandidates.filter((c) => selectedWarmIds.includes(c.id))
+  );
+  let selectedWarmBytes = $derived(
+    selectedWarmCandidates.reduce((acc, c) => acc + c.bytes, 0)
+  );
 
   // Derived metrics
   let selectedCandidates = $derived(candidates.filter((c) => c.selected));
@@ -162,10 +183,81 @@
     }
   }
 
-  onFilesChanged(() => triggerScan(true));
+  async function loadWarmCaches() {
+    try {
+      const boot = await getBootstrapState();
+      const eligible = boot.drives.filter((d) => d.is_eligible && !d.is_system);
+      const preferred = boot.recommended_drive
+        ? eligible.find((d) => d.drive_letter.toUpperCase() === boot.recommended_drive?.charAt(0).toUpperCase())
+        : undefined;
+      const chosen = preferred ?? eligible[0] ?? null;
+      secondaryDrive = chosen ? chosen.drive_letter.toUpperCase() : null;
+      if (!secondaryDrive) {
+        warmCandidates = [];
+        selectedWarmIds = [];
+        return;
+      }
+      const list = await scanWarmCacheOffloadCandidates(secondaryDrive);
+      warmCandidates = list;
+      selectedWarmIds = list
+        .filter((c) => !c.skipped_reason && !untickedWarm.has(c.id))
+        .map((c) => c.id);
+    } catch {
+      warmCandidates = [];
+      selectedWarmIds = [];
+    }
+  }
+
+  function toggleWarmCandidate(id: string) {
+    if (selectedWarmIds.includes(id)) {
+      selectedWarmIds = selectedWarmIds.filter((item) => item !== id);
+      untickedWarm.add(id);
+    } else {
+      selectedWarmIds = [...selectedWarmIds, id];
+      untickedWarm.delete(id);
+    }
+  }
+
+  async function handleOffloadWarmCaches() {
+    const drive = secondaryDrive;
+    const ids = selectedWarmCandidates.map((c) => c.id);
+    if (!drive || ids.length === 0 || isOffloadingWarm) return;
+
+    isOffloadingWarm = true;
+    try {
+      const report = await taskStore.run(
+        {
+          kind: 'relocate_batch',
+          title: t('Đang chuyển cache ấm sang ổ phụ...'),
+          phase: 'moving',
+          totalFiles: ids.length,
+        },
+        () => offloadWarmCaches(ids, drive),
+        () => null
+      );
+      taskStore.showToast({
+        kind: 'ok',
+        title: t('Đã chuyển cache ấm sang ổ {drive}:', { drive: report.target_drive }),
+        detail: t('Đã giải phóng {size}. Có thể hoàn tác 1 chạm trong mục Khôi phục / Di chuyển.', {
+          size: formatSize(report.total_moved_bytes),
+        }),
+      });
+      await loadWarmCaches();
+    } catch {
+      // Toast handled by taskStore
+    } finally {
+      isOffloadingWarm = false;
+    }
+  }
+
+  onFilesChanged(() => {
+    triggerScan(true);
+    void loadWarmCaches();
+  });
 
   onMount(() => {
     triggerScan();
+    void loadWarmCaches();
   });
 </script>
 
@@ -395,6 +487,84 @@
       </div>
     {/if}
   </div>
+
+  <!-- Warm Cache Offload Section (shown only when a fixed secondary drive exists and candidates > 0) -->
+  {#if secondaryDrive && warmCandidates.length > 0}
+    <div class="rounded-xl border border-border bg-card shadow-sm overflow-hidden">
+      <div class="px-5 py-4 border-b border-border bg-subtle/50 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h3 class="text-sm font-semibold text-primary">
+            {t('Cache ấm (7–30 ngày) — Chuyển sang ổ phụ, giữ liên kết')}
+          </h3>
+          <p class="text-xs text-secondary mt-0.5">
+            {t('Giữ nguyên tốc độ ứng dụng bằng liên kết thư mục sang ổ {drive}: (hoàn tác 1 chạm trong Khôi phục / Di chuyển).', {
+              drive: secondaryDrive,
+            })}
+          </p>
+        </div>
+        <button
+          class="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-accent text-white text-xs font-medium hover:bg-accent/90 shadow-sm transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+          disabled={selectedWarmCandidates.length === 0 || isOffloadingWarm || isExecuting || fileActions.running > 0}
+          onclick={handleOffloadWarmCaches}
+        >
+          <HardDrive class="h-3.5 w-3.5" />
+          {t('Chuyển sang ổ {drive}: ({size})', {
+            drive: secondaryDrive,
+            size: formatSize(selectedWarmBytes),
+          })}
+        </button>
+      </div>
+
+      <div class="divide-y divide-border/60">
+        {#each warmCandidates as item}
+          {@const isSelected = !item.skipped_reason && selectedWarmIds.includes(item.id)}
+          <div
+            class={`px-5 py-3.5 flex items-center justify-between gap-4 transition-colors ${
+              item.skipped_reason
+                ? 'opacity-65 bg-subtle/20'
+                : isSelected
+                  ? 'bg-accent/5 hover:bg-subtle/40'
+                  : 'hover:bg-subtle/40'
+            }`}
+          >
+            <div class="flex items-start gap-3 min-w-0 flex-1">
+              <button
+                class="mt-0.5 text-secondary hover:text-primary transition-colors flex-shrink-0 disabled:cursor-not-allowed disabled:opacity-50"
+                disabled={Boolean(item.skipped_reason) || isOffloadingWarm}
+                onclick={() => toggleWarmCandidate(item.id)}
+              >
+                {#if isSelected}
+                  <CheckSquare class="h-4 w-4 text-accent" />
+                {:else}
+                  <Square class="h-4 w-4" />
+                {/if}
+              </button>
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center gap-2 flex-wrap">
+                  <span class="font-medium text-sm text-primary">{item.label}</span>
+                  <span class="px-2 py-0.5 rounded text-[10px] font-medium bg-subtle text-secondary border border-border">
+                    {t('{days} ngày không dùng', { days: item.idle_days })}
+                  </span>
+                  {#if item.skipped_reason}
+                    <span class="px-2 py-0.5 rounded text-[10px] font-medium bg-amber-500/10 text-amber-600 border border-amber-500/20 inline-flex items-center gap-1">
+                      <Lock class="h-2.5 w-2.5" />
+                      {item.skipped_reason}
+                    </span>
+                  {/if}
+                </div>
+                <p class="text-xs text-secondary truncate mt-0.5" title={item.path}>
+                  {item.path}
+                </p>
+              </div>
+            </div>
+            <div class="text-right flex-shrink-0 text-sm font-semibold text-primary">
+              {formatSize(item.bytes)}
+            </div>
+          </div>
+        {/each}
+      </div>
+    </div>
+  {/if}
 </div>
 
 <!-- Post-Cleanup Summary Report Dialog -->

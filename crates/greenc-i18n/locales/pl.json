@@ -820,5 +820,12 @@
   "Tầng 2 · Xóa cache nguội (≥ 30 ngày)": "Tier 2 · Clean cold caches (≥ 30 days)",
   "Tầng 2 · Xóa cache nguội & ấm (≥ 7 ngày)": "Tier 2 · Clean cold & warm caches (≥ 7 days)",
   "Tầng 2 · Chuyển cache ấm sang ổ phụ (giữ liên kết)": "Tier 2 · Offload warm caches to secondary drive (keep link)",
-  "Không có ổ phụ cố định NTFS — giữ nguyên cache ấm (7–30 ngày) trên ổ chính để ứng dụng chạy mượt.": "No fixed secondary NTFS drive — keeping warm caches (7–30 days) on the primary drive for app speed."
+  "Không có ổ phụ cố định NTFS — giữ nguyên cache ấm (7–30 ngày) trên ổ chính để ứng dụng chạy mượt.": "No fixed secondary NTFS drive — keeping warm caches (7–30 days) on the primary drive for app speed.",
+  "Cache ấm (7–30 ngày) — Chuyển sang ổ phụ, giữ liên kết": "Warm caches (7–30 days) — move to secondary drive, keep link",
+  "Giữ nguyên tốc độ ứng dụng bằng liên kết thư mục sang ổ {drive}: (hoàn tác 1 chạm trong Khôi phục / Di chuyển).": "Keep app speed with a directory link to drive {drive}: (1-click Undo in Restore / Relocate).",
+  "{days} ngày không dùng": "{days} days idle",
+  "Chuyển sang ổ {drive}: ({size})": "Move to drive {drive}: ({size})",
+  "Đang chuyển cache ấm sang ổ phụ...": "Moving warm caches to secondary drive...",
+  "Đã chuyển cache ấm sang ổ {drive}:": "Moved warm caches to drive {drive}:",
+  "Đã giải phóng {size}. Có thể hoàn tác 1 chạm trong mục Khôi phục / Di chuyển.": "Freed {size}. You can 1-click Undo in Restore / Relocate."
 }

@@ -77,6 +77,8 @@ pub fn run() {
             commands::cleanup::scan_cleanup_candidates,
             commands::cleanup::execute_cleanup,
             commands::cleanup::control_task,
+            commands::cleanup::scan_warm_cache_offload_candidates,
+            commands::cleanup::offload_warm_caches,
             commands::vault::get_vault_archives,
             commands::vault::restore_vault_archive,
             commands::vault::delete_vault_archive,

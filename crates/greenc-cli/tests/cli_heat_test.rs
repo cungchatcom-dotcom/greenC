@@ -3,7 +3,7 @@
 #![deny(unsafe_code)]
 
 use clap::Parser;
-use greenc_cli::{Cli, Commands};
+use greenc_cli::{Cli, Commands, RelocateCommands};
 
 #[test]
 fn cli_parses_include_warm_flag_on_analyze_and_clean() {
@@ -170,4 +170,72 @@ fn cli_analyze_and_clean_dry_run_respect_heat_gating_and_emit_cache_heat() {
     ]);
     assert_eq!(c_warm["cleaned_files"], 3);
     assert_eq!(c_warm["reclaimed_bytes"], 9000);
+}
+
+#[test]
+fn cli_parses_relocate_warm_caches_flags() {
+    let parsed = Cli::try_parse_from([
+        "greenc",
+        "relocate",
+        "warm-caches",
+        "--target",
+        "D:",
+        "--dry-run",
+        "--json",
+    ])
+    .unwrap();
+    assert!(parsed.json);
+    match parsed.command {
+        Commands::Relocate {
+            action: RelocateCommands::WarmCaches { target, dry_run },
+        } => {
+            assert_eq!(target.as_deref(), Some("D:"));
+            assert!(dry_run);
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+
+    let defaults = Cli::try_parse_from(["greenc", "relocate", "warm-caches"]).unwrap();
+    match defaults.command {
+        Commands::Relocate {
+            action: RelocateCommands::WarmCaches { target, dry_run },
+        } => {
+            assert_eq!(target, None);
+            assert!(!dry_run);
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+}
+
+#[cfg(not(windows))]
+#[test]
+fn cli_relocate_warm_caches_exits_cleanly_on_non_windows() {
+    use greenc_cli::{execute_cli, EXIT_PRECONDITION_BLOCKED};
+    use greenc_core::task::TaskControl;
+    use std::sync::Arc;
+    use tempfile::tempdir;
+
+    let tmp = tempdir().unwrap();
+    let db_path = tmp.path().join("greenc.db");
+    let ctrl = Arc::new(TaskControl::new());
+
+    let cli = Cli::try_parse_from([
+        "greenc",
+        "relocate",
+        "warm-caches",
+        "--dry-run",
+        "--json",
+    ])
+    .unwrap();
+    let out = execute_cli(cli, &db_path, &ctrl);
+
+    assert_eq!(out.exit_code, EXIT_PRECONDITION_BLOCKED);
+    let parsed: serde_json::Value =
+        serde_json::from_str(&out.stdout).expect("stdout must be valid JSON");
+    assert_eq!(parsed["exit_code"], EXIT_PRECONDITION_BLOCKED);
+    let err_msg = parsed["error"].as_str().unwrap_or("");
+    assert!(
+        err_msg.contains("Windows only in this version"),
+        "expected clear non-Windows message, got: {err_msg}"
+    );
 }

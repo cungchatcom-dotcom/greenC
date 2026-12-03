@@ -820,5 +820,12 @@
   "Tầng 2 · Xóa cache nguội (≥ 30 ngày)": "Tầng 2 · Xóa cache nguội (≥ 30 ngày)",
   "Tầng 2 · Xóa cache nguội & ấm (≥ 7 ngày)": "Tầng 2 · Xóa cache nguội & ấm (≥ 7 ngày)",
   "Tầng 2 · Chuyển cache ấm sang ổ phụ (giữ liên kết)": "Tầng 2 · Chuyển cache ấm sang ổ phụ (giữ liên kết)",
-  "Không có ổ phụ cố định NTFS — giữ nguyên cache ấm (7–30 ngày) trên ổ chính để ứng dụng chạy mượt.": "Không có ổ phụ cố định NTFS — giữ nguyên cache ấm (7–30 ngày) trên ổ chính để ứng dụng chạy mượt."
+  "Không có ổ phụ cố định NTFS — giữ nguyên cache ấm (7–30 ngày) trên ổ chính để ứng dụng chạy mượt.": "Không có ổ phụ cố định NTFS — giữ nguyên cache ấm (7–30 ngày) trên ổ chính để ứng dụng chạy mượt.",
+  "Cache ấm (7–30 ngày) — Chuyển sang ổ phụ, giữ liên kết": "Cache ấm (7–30 ngày) — Chuyển sang ổ phụ, giữ liên kết",
+  "Giữ nguyên tốc độ ứng dụng bằng liên kết thư mục sang ổ {drive}: (hoàn tác 1 chạm trong Khôi phục / Di chuyển).": "Giữ nguyên tốc độ ứng dụng bằng liên kết thư mục sang ổ {drive}: (hoàn tác 1 chạm trong Khôi phục / Di chuyển).",
+  "{days} ngày không dùng": "{days} ngày không dùng",
+  "Chuyển sang ổ {drive}: ({size})": "Chuyển sang ổ {drive}: ({size})",
+  "Đang chuyển cache ấm sang ổ phụ...": "Đang chuyển cache ấm sang ổ phụ...",
+  "Đã chuyển cache ấm sang ổ {drive}:": "Đã chuyển cache ấm sang ổ {drive}:",
+  "Đã giải phóng {size}. Có thể hoàn tác 1 chạm trong mục Khôi phục / Di chuyển.": "Đã giải phóng {size}. Có thể hoàn tác 1 chạm trong mục Khôi phục / Di chuyển."
 }

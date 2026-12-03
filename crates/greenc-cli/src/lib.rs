@@ -325,6 +325,15 @@ pub enum RelocateCommands {
         record_id: i64,
     },
     CheckHealth,
+    /// Lists or offloads Warm caches (7-30 days idle) to a fixed NTFS secondary drive (Windows only).
+    WarmCaches {
+        /// Target fixed NTFS drive letter or root (e.g. `D:` or `D:\`).
+        #[arg(long)]
+        target: Option<String>,
+        /// Preview eligible and skipped Warm caches without moving files.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -1157,6 +1166,200 @@ fn execute_inner(cli: Cli, db_path: &Path, ctrl: &Arc<TaskControl>) -> Result<se
                     "broken_junctions": broken,
                     "_human": format!("Junction health: {}/{} healthy ({} broken)", healthy, records.len(), broken)
                 }))
+            }
+            RelocateCommands::WarmCaches { target, dry_run } => {
+                #[cfg(not(windows))]
+                {
+                    let _ = (target, dry_run);
+                    Err(GreenCError::PreconditionBlocked {
+                        operation: "relocate warm-caches".to_string(),
+                        reason: "Warm-cache NTFS Junction offload is Windows only in this version."
+                            .to_string(),
+                    })
+                }
+                #[cfg(windows)]
+                {
+                    use greenc_relocate::autopilot::overlaps_active_relocation;
+                    use greenc_relocate::warm_cache::{
+                        discover_warm_cache_candidates, execute_warm_cache_offload,
+                        parse_windows_drive_letter, validate_warm_cache_target_drive, WarmCacheEnv,
+                    };
+
+                    let drives = list_drives_native()?;
+                    let sys_letter = drives
+                        .iter()
+                        .find(|d| d.is_system)
+                        .map(|d| d.drive_letter)
+                        .unwrap_or('C');
+
+                    let target_letter = if let Some(ref raw) = target {
+                        check_precondition_arg(raw)?;
+                        parse_windows_drive_letter(raw).ok_or_else(|| {
+                            GreenCError::PreconditionBlocked {
+                                operation: "relocate warm-caches".to_string(),
+                                reason: format!(
+                                    "Ổ đĩa đích không hợp lệ: '{raw}' (ví dụ: --target D:)"
+                                ),
+                            }
+                        })?
+                    } else {
+                        let configured_drive = settings
+                            .get_data_root()?
+                            .and_then(|p| {
+                                p.to_string_lossy()
+                                    .chars()
+                                    .next()
+                                    .filter(|c| c.is_ascii_alphabetic())
+                            })
+                            .map(|c| c.to_ascii_uppercase())
+                            .filter(|c| {
+                                drives
+                                    .iter()
+                                    .any(|d| d.drive_letter == *c && d.is_eligible && !d.is_system)
+                            });
+                        configured_drive
+                            .or_else(|| {
+                                recommend_drive_info(&drives)
+                                    .filter(|d| d.is_eligible && !d.is_system)
+                                    .map(|d| d.drive_letter)
+                            })
+                            .ok_or_else(|| GreenCError::PreconditionBlocked {
+                                operation: "relocate warm-caches".to_string(),
+                                reason: "Không tìm thấy ổ đĩa phụ cố định NTFS khả dụng để chuyển cache ấm.".to_string(),
+                            })?
+                    };
+
+                    let vol_api = NativeWin32VolumeApi;
+                    let target_drive =
+                        validate_warm_cache_target_drive(target_letter, sys_letter, &vol_api)?;
+
+                    let reparse_api = NativeReparsePointApi;
+                    let lock_probe = NativeFileLockProbe;
+                    let proc_probe = NativeProcessServiceProbe;
+                    let shell_api = NativeShellFolderApi;
+                    let dev_probe = NativeDevToolProbe;
+
+                    let active_relocs: Vec<PathBuf> = db
+                        .list_relocations(Some("done"))?
+                        .into_iter()
+                        .map(|r| r.source_path)
+                        .collect();
+
+                    let mut scan = discover_warm_cache_candidates(
+                        &WarmCacheEnv::from_process_env(),
+                        target_drive,
+                        &CacheHeatPolicy::default(),
+                        SystemTime::now(),
+                        ctrl,
+                        &reparse_api,
+                        &lock_probe,
+                        &proc_probe,
+                        &dev_probe,
+                    );
+                    scan.candidates.retain(|c| {
+                        !overlaps_active_relocation(&c.candidate.source_path, &active_relocs)
+                    });
+
+                    let candidate_rows: Vec<_> = scan
+                        .candidates
+                        .iter()
+                        .map(|c| {
+                            json!({
+                                "id": c.candidate.id,
+                                "label": c.candidate.name,
+                                "path": c.candidate.source_path.to_string_lossy(),
+                                "target_path": c.candidate.default_target_path.to_string_lossy(),
+                                "bytes": c.candidate.size_bytes,
+                                "idle_days": c.idle_days,
+                            })
+                        })
+                        .collect();
+
+                    let skipped_rows: Vec<_> = scan
+                        .skipped
+                        .iter()
+                        .map(|s| {
+                            json!({
+                                "label": s.label,
+                                "path": s.path.to_string_lossy(),
+                                "kind": s.kind,
+                                "bytes": s.bytes,
+                                "idle_days": s.idle_days,
+                                "reason": s.reason,
+                            })
+                        })
+                        .collect();
+
+                    if dry_run {
+                        let total_bytes: u64 = scan
+                            .candidates
+                            .iter()
+                            .map(|c| c.candidate.size_bytes)
+                            .fold(0u64, u64::saturating_add);
+                        return Ok(json!({
+                            "dry_run": true,
+                            "target_drive": format!("{target_drive}:"),
+                            "candidates": candidate_rows,
+                            "skipped": skipped_rows,
+                            "moved": [],
+                            "total_candidate_bytes": total_bytes,
+                            "_human": format!(
+                                "[Dry-run] Found {} warm cache candidate(s) ({}) for {}:\\ ({} skipped)",
+                                candidate_rows.len(),
+                                format_bytes_vi(total_bytes),
+                                target_drive,
+                                skipped_rows.len()
+                            )
+                        }));
+                    }
+
+                    let offload_report = execute_warm_cache_offload(
+                        scan,
+                        &active_relocs,
+                        target_drive,
+                        None,
+                        0,
+                        &db,
+                        &vol_api,
+                        &reparse_api,
+                        &proc_probe,
+                        &shell_api,
+                        ctrl,
+                        |_, _, _, _, _, _| {},
+                    );
+
+                    let moved_rows: Vec<_> = offload_report
+                        .moved
+                        .iter()
+                        .map(|m| {
+                            json!({
+                                "record_id": m.record.id.unwrap_or(0),
+                                "id": m.candidate_id,
+                                "label": m.label,
+                                "source_path": m.source_path.to_string_lossy(),
+                                "target_path": m.target_path.to_string_lossy(),
+                                "moved_bytes": m.bytes_moved,
+                            })
+                        })
+                        .collect();
+
+                    Ok(json!({
+                        "dry_run": false,
+                        "target_drive": format!("{target_drive}:"),
+                        "candidates": candidate_rows,
+                        "skipped": skipped_rows,
+                        "moved": moved_rows,
+                        "skipped_locked": offload_report.skipped_locked,
+                        "warnings": offload_report.warnings,
+                        "total_moved_bytes": offload_report.total_moved_bytes,
+                        "_human": format!(
+                            "Offloaded {} warm cache(s) ({}) to {}:\\ (Undo available via `greenc relocate undo <id>`)",
+                            moved_rows.len(),
+                            format_bytes_vi(offload_report.total_moved_bytes),
+                            target_drive
+                        )
+                    }))
+                }
             }
         },
 

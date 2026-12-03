@@ -302,6 +302,50 @@ export async function executeCleanup(
   }));
 }
 
+export interface WarmCacheOffloadCandidateDto {
+  id: string;
+  label: string;
+  path: string;
+  bytes: number;
+  idle_days: number;
+  skipped_reason?: string | null;
+}
+
+export interface WarmCacheOffloadItemResultDto {
+  id: string;
+  label: string;
+  target_path: string;
+  moved_bytes: number;
+}
+
+export interface WarmCacheOffloadReportDto {
+  task_id: string;
+  target_drive: string;
+  moved_count: number;
+  total_moved_bytes: number;
+  moved_items: WarmCacheOffloadItemResultDto[];
+  skipped_locked_count: number;
+  warnings: string[];
+}
+
+export async function scanWarmCacheOffloadCandidates(
+  targetDrive?: string
+): Promise<WarmCacheOffloadCandidateDto[]> {
+  return await invoke<WarmCacheOffloadCandidateDto[]>('scan_warm_cache_offload_candidates', {
+    targetDrive: targetDrive ?? null,
+  });
+}
+
+export async function offloadWarmCaches(
+  candidateIds: string[],
+  targetDrive?: string
+): Promise<WarmCacheOffloadReportDto> {
+  return await changingFiles(() => invoke<WarmCacheOffloadReportDto>('offload_warm_caches', {
+    candidateIds,
+    targetDrive: targetDrive ?? null,
+  }));
+}
+
 // Vault Commands
 export async function getVaultArchives(): Promise<VaultArchiveDto[]> {
   return await invoke<VaultArchiveDto[]>('get_vault_archives');

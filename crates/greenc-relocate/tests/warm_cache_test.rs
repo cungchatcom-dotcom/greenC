@@ -15,9 +15,9 @@ use greenc_relocate::autopilot::{GoalBudget, SweepMode};
 use greenc_relocate::candidate::RelocationCandidate;
 use greenc_relocate::warm_cache::{
     discover_warm_cache_candidates, discover_warm_cache_entries, execute_warm_cache_offload,
-    warm_cache_app_id, warm_cache_catalog, warm_cache_target_path, SkippedWarmCache,
-    WarmCacheCandidate, WarmCacheEntry, WarmCacheEnv, WarmCacheKind, WarmCacheScan,
-    WarmCacheSkipKind,
+    parse_windows_drive_letter, validate_warm_cache_target_drive, warm_cache_app_id,
+    warm_cache_catalog, warm_cache_target_path, SkippedWarmCache, WarmCacheCandidate,
+    WarmCacheEntry, WarmCacheEnv, WarmCacheKind, WarmCacheScan, WarmCacheSkipKind,
 };
 use greenc_storage::db::GreenCDb;
 use greenc_vault::DirHeat;
@@ -821,4 +821,55 @@ fn offload_warm_caches_filters_overlaps_and_records_locked_apps() {
         .skipped_locked
         .iter()
         .any(|l| l.app_id == "warm_cache_slack_cache"));
+}
+
+#[test]
+fn validate_warm_cache_target_drive_enforces_fixed_ntfs_and_distinct_drive() {
+    use greenc_platform::traits::Win32VolumeApi;
+
+    assert_eq!(parse_windows_drive_letter("d"), Some('D'));
+    assert_eq!(parse_windows_drive_letter("D:"), Some('D'));
+    assert_eq!(parse_windows_drive_letter(r"D:\"), Some('D'));
+    assert_eq!(parse_windows_drive_letter("D:/"), Some('D'));
+    assert_eq!(parse_windows_drive_letter(""), None);
+    assert_eq!(parse_windows_drive_letter("DE"), None);
+    assert_eq!(parse_windows_drive_letter(r"D:\folder"), None);
+    assert_eq!(parse_windows_drive_letter("/mnt/data"), None);
+
+    struct CustomVolApi;
+    impl Win32VolumeApi for CustomVolApi {
+        fn list_drives(&self) -> greenc_core::error::Result<Vec<greenc_core::models::DriveInfo>> {
+            Ok(vec![])
+        }
+        fn get_disk_free_space(&self, _root: &Path) -> greenc_core::error::Result<(u64, u64)> {
+            Ok((500 << 30, 200 << 30))
+        }
+        fn get_volume_info(&self, root: &Path) -> greenc_core::error::Result<(String, String, u32)> {
+            let s = root.to_string_lossy().to_uppercase();
+            if s.starts_with("D:") {
+                Ok(("Data".to_string(), "NTFS".to_string(), 3)) // DRIVE_FIXED
+            } else if s.starts_with("E:") {
+                Ok(("USB".to_string(), "exFAT".to_string(), 3)) // non-NTFS
+            } else if s.starts_with("F:") {
+                Ok(("Removable".to_string(), "NTFS".to_string(), 2)) // DRIVE_REMOVABLE
+            } else {
+                Ok(("System".to_string(), "NTFS".to_string(), 3))
+            }
+        }
+    }
+
+    let api = CustomVolApi;
+    assert_eq!(validate_warm_cache_target_drive('d', 'C', &api).unwrap(), 'D');
+    assert!(
+        validate_warm_cache_target_drive('C', 'C', &api).is_err(),
+        "same drive as source must be rejected"
+    );
+    assert!(
+        validate_warm_cache_target_drive('E', 'C', &api).is_err(),
+        "non-NTFS target must be rejected"
+    );
+    assert!(
+        validate_warm_cache_target_drive('F', 'C', &api).is_err(),
+        "removable target must be rejected"
+    );
 }

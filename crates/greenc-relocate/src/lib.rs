@@ -31,7 +31,8 @@ pub use verified_copy::{remove_dir_all_safe, verified_copy_tree, CopyStats};
 pub use vhdx::{VhdxCompactor, VhdxImageCandidate};
 pub use warm_cache::{
     discover_warm_cache_candidates, discover_warm_cache_entries, execute_warm_cache_offload,
-    warm_cache_app_id, warm_cache_catalog, warm_cache_processes_for_app_id, warm_cache_target_path,
+    parse_windows_drive_letter, validate_warm_cache_target_drive, warm_cache_app_id,
+    warm_cache_catalog, warm_cache_processes_for_app_id, warm_cache_target_path,
     SkippedWarmCache, WarmCacheCandidate, WarmCacheEntry, WarmCacheEnv, WarmCacheKind,
     WarmCacheMovedItem, WarmCacheOffloadReport, WarmCacheScan, WarmCacheSkipKind,
     WARM_CACHE_APP_ID_PREFIX,

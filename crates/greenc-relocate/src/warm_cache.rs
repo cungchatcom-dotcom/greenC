@@ -123,6 +123,49 @@ pub fn warm_cache_app_id(slug: &str) -> String {
     format!("{WARM_CACHE_APP_ID_PREFIX}{slug}")
 }
 
+/// Parses a Windows drive specifier (`"D"`, `"D:"`, `"D:\\"`, `"D:/"`) into an uppercase letter.
+pub fn parse_windows_drive_letter(raw: &str) -> Option<char> {
+    let bytes = raw.trim().as_bytes();
+    let valid = match bytes.len() {
+        1 => bytes[0].is_ascii_alphabetic(),
+        2 => bytes[0].is_ascii_alphabetic() && bytes[1] == b':',
+        3 => {
+            bytes[0].is_ascii_alphabetic()
+                && bytes[1] == b':'
+                && (bytes[2] == b'\\' || bytes[2] == b'/')
+        }
+        _ => false,
+    };
+    valid.then(|| (bytes[0] as char).to_ascii_uppercase())
+}
+
+/// Validates that `target_drive` is a fixed NTFS volume different from `source_drive`,
+/// reusing [`CandidateQualificationEngine::check_target_volume_eligible`].
+pub fn validate_warm_cache_target_drive(
+    target_drive: char,
+    source_drive: char,
+    volume_api: &dyn Win32VolumeApi,
+) -> greenc_core::error::Result<char> {
+    let target = target_drive.to_ascii_uppercase();
+    let source = source_drive.to_ascii_uppercase();
+    if !target.is_ascii_alphabetic() {
+        return Err(GreenCError::PreconditionBlocked {
+            operation: "warm_cache_offload".to_string(),
+            reason: format!("Ký tự ổ đĩa đích không hợp lệ: '{target_drive}'"),
+        });
+    }
+    if target == source {
+        return Err(GreenCError::PreconditionBlocked {
+            operation: "warm_cache_offload".to_string(),
+            reason: format!(
+                "Ổ đĩa đích {target}:\\ trùng với ổ nguồn {source}:\\ — cần chọn ổ phụ cố định NTFS khác"
+            ),
+        });
+    }
+    CandidateQualificationEngine::check_target_volume_eligible(target, volume_api)?;
+    Ok(target)
+}
+
 /// Builds the canonical Windows offload target path `<D>:\GreenC\Relocated\cache_<slug>`.
 pub fn warm_cache_target_path(target_drive: char, slug: &str) -> PathBuf {
     PathBuf::from(format!(
