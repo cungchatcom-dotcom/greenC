@@ -828,5 +828,9 @@
   "Đang chuyển cache ấm sang ổ phụ...": "Moving warm caches to secondary drive...",
   "Đã chuyển cache ấm sang ổ {drive}:": "Moved warm caches to drive {drive}:",
   "Đã giải phóng {size}. Có thể hoàn tác 1 chạm trong mục Khôi phục / Di chuyển.": "Freed {size}. You can 1-click Undo in Restore / Relocate.",
-  "Đã thu hồi": "Retired"
+  "Đã thu hồi": "Retired",
+  "Giai đoạn 1: Dọn cache nguội (≥ 30 ngày) và thu hồi cache nguội đã chuyển sang ổ phụ.": "Stage 1: Clean cold caches (≥ 30 days) and retire cold offloaded caches.",
+  "Ổ chính đầy > 90% và không còn ổ phụ để chuyển cache ấm — đã dọn cache ấm trên ổ chính (ít dùng nhất trước) để tránh đầy ổ.": "Primary drive is > 90% full with no secondary offload space — cleaned warm caches on the primary drive (LRU-first) to prevent disk exhaustion.",
+  "Ổ phụ đầy > 90% — đã thu hồi bớt cache ấm đã chuyển (ít dùng nhất trước); ứng dụng sẽ tự tạo lại khi cần.": "Secondary drive is > 90% full — retired offloaded warm caches (LRU-first); apps will rebuild them when needed.",
+  "Dọn khẩn cấp theo xác nhận người dùng — đã dọn cache nóng có thể tái tạo (luôn giữ nguyên hồ sơ và cookie trình duyệt).": "User-confirmed emergency clean — cleaned regenerable hot caches (browser profiles and cookies remain protected)."
 }

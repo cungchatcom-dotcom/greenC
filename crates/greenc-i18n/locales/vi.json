@@ -828,5 +828,9 @@
   "Đang chuyển cache ấm sang ổ phụ...": "Đang chuyển cache ấm sang ổ phụ...",
   "Đã chuyển cache ấm sang ổ {drive}:": "Đã chuyển cache ấm sang ổ {drive}:",
   "Đã giải phóng {size}. Có thể hoàn tác 1 chạm trong mục Khôi phục / Di chuyển.": "Đã giải phóng {size}. Có thể hoàn tác 1 chạm trong mục Khôi phục / Di chuyển.",
-  "Đã thu hồi": "Đã thu hồi"
+  "Đã thu hồi": "Đã thu hồi",
+  "Giai đoạn 1: Dọn cache nguội (≥ 30 ngày) và thu hồi cache nguội đã chuyển sang ổ phụ.": "Giai đoạn 1: Dọn cache nguội (≥ 30 ngày) và thu hồi cache nguội đã chuyển sang ổ phụ.",
+  "Ổ chính đầy > 90% và không còn ổ phụ để chuyển cache ấm — đã dọn cache ấm trên ổ chính (ít dùng nhất trước) để tránh đầy ổ.": "Ổ chính đầy > 90% và không còn ổ phụ để chuyển cache ấm — đã dọn cache ấm trên ổ chính (ít dùng nhất trước) để tránh đầy ổ.",
+  "Ổ phụ đầy > 90% — đã thu hồi bớt cache ấm đã chuyển (ít dùng nhất trước); ứng dụng sẽ tự tạo lại khi cần.": "Ổ phụ đầy > 90% — đã thu hồi bớt cache ấm đã chuyển (ít dùng nhất trước); ứng dụng sẽ tự tạo lại khi cần.",
+  "Dọn khẩn cấp theo xác nhận người dùng — đã dọn cache nóng có thể tái tạo (luôn giữ nguyên hồ sơ và cookie trình duyệt).": "Dọn khẩn cấp theo xác nhận người dùng — đã dọn cache nóng có thể tái tạo (luôn giữ nguyên hồ sơ và cookie trình duyệt)."
 }

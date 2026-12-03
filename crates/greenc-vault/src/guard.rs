@@ -32,6 +32,10 @@ use crate::rollback::safe_remove_vault_artifact;
 use crate::sniff::FormatSniffer;
 use crate::suggest::{suggest_large_build_outputs_with_busy, SuggestOptions};
 use chrono::{DateTime, Utc};
+use greenc_core::cache_heat::{
+    plan_pressure_escalation, CacheCleanAgeMode, PressureCaller, PressureEscalationInput,
+    PressureStageKind,
+};
 use greenc_core::config::{is_protected_browser_user_data_path, MIN_VAULT_RESERVE_BYTES};
 use greenc_core::error::{GreenCError, Result};
 use greenc_core::models::{
@@ -226,6 +230,10 @@ pub struct GuardRunOptions {
     /// Opt-in toggle for scheduled automatic Zalo cache & old-version cleanup during guard runs
     /// (OFF by default per safety policy; never moves Zalo chat data).
     pub include_zalo_auto_clean: bool,
+    /// Whether an eligible fixed secondary drive/mount currently has free space to offload Warm caches.
+    /// When `false` and the protected drive exceeds 90%, background guard may escalate to Stage 2
+    /// (`IncludeWarm`, LRU-first) — never Stage 4 (`EmergencyAll`).
+    pub has_offload_space: bool,
 }
 
 impl Default for GuardRunOptions {
@@ -245,6 +253,7 @@ impl Default for GuardRunOptions {
             staging_dir: None,
             staging_home_override: None,
             include_zalo_auto_clean: false,
+            has_offload_space: false,
         }
     }
 }
@@ -287,6 +296,8 @@ pub struct GuardDriveOutcome {
     pub atime_unreliable: bool,
     #[serde(default)]
     pub staging_warnings: Vec<String>,
+    #[serde(default)]
+    pub escalated_stages: Vec<String>,
 }
 
 impl GuardDriveOutcome {
@@ -325,6 +336,7 @@ impl GuardDriveOutcome {
             suggest_hint_bytes: 0,
             atime_unreliable: false,
             staging_warnings: Vec::new(),
+            escalated_stages: Vec::new(),
         }
     }
 
@@ -385,10 +397,31 @@ pub fn backup_vault_archive(
     Ok(dest)
 }
 
-/// Scans preset profiles into atomic [`CleanUnit`] items strictly located on `drive_root`.
+/// Scans preset profiles into atomic [`CleanUnit`] items strictly located on `drive_root`
+/// under the default [`CacheCleanAgeMode::ColdOnly`] policy.
 pub fn scan_drive_units(
     profile_ids: &[String],
     drive_root: &Path,
+    busy_status: &BusyToolsStatus,
+    lock_probe: &dyn FileLockProbe,
+    ctrl: &TaskControl,
+) -> Result<Vec<CleanUnit>> {
+    scan_drive_units_with_mode(
+        profile_ids,
+        drive_root,
+        CacheCleanAgeMode::ColdOnly,
+        busy_status,
+        lock_probe,
+        ctrl,
+    )
+}
+
+/// Scans preset profiles into atomic [`CleanUnit`] items strictly located on `drive_root`
+/// under an explicit [`CacheCleanAgeMode`].
+pub fn scan_drive_units_with_mode(
+    profile_ids: &[String],
+    drive_root: &Path,
+    age_mode: CacheCleanAgeMode,
     busy_status: &BusyToolsStatus,
     lock_probe: &dyn FileLockProbe,
     ctrl: &TaskControl,
@@ -398,8 +431,13 @@ pub fn scan_drive_units(
         if ctrl.is_cancelled() {
             return Err(GreenCError::Cancelled);
         }
-        let units =
-            PresetProfiles::scan_profile_units_with_busy(pid, ctrl, lock_probe, busy_status);
+        let units = PresetProfiles::scan_profile_units_with_mode(
+            pid,
+            age_mode,
+            ctrl,
+            lock_probe,
+            busy_status,
+        );
         for u in units {
             if is_protected_browser_user_data_path(&u.root_path)
                 || u.files
@@ -417,6 +455,13 @@ pub fn scan_drive_units(
 }
 
 /// Convenience wrapper: probes busy tools, scans profiles for `quota.drive_root`, and enforces the quota.
+///
+/// Escalation policy (spec §1a #2 & #7):
+/// - Stage 1: runs `ColdOnly` cleanup first.
+/// - Stage 2: if the drive is still `> 90%` and `!opts.has_offload_space`, escalates to
+///   `IncludeWarm` (LRU-first) and records the localized reason in `outcome.reasons` and
+///   `outcome.escalated_stages`.
+/// - NEVER escalates to Stage 4 (`EmergencyAll` / Hot caches) from `run_guard_for_quota`.
 #[allow(clippy::too_many_arguments)]
 pub fn run_guard_for_quota(
     quota: &DriveQuota,
@@ -432,6 +477,7 @@ pub fn run_guard_for_quota(
     busy.merge_extra_tools(opts.extra_busy_tools.iter().copied());
 
     let drive_root = Path::new(&quota.drive_root);
+    let mut can_enforce = false;
     let units = if let Ok((total, free)) = volume_api.get_disk_free_space(drive_root) {
         let level = quota.level(total, free);
         let on_cooldown = !opts.dry_run
@@ -444,7 +490,15 @@ pub fn run_guard_for_quota(
                 .is_some_and(|until| until > opts.now_utc);
 
         if level == QuotaLevel::Critical && quota.auto_clean && !on_cooldown {
-            scan_drive_units(&opts.profile_ids, drive_root, &busy, lock_probe, ctrl)?
+            can_enforce = true;
+            scan_drive_units_with_mode(
+                &opts.profile_ids,
+                drive_root,
+                CacheCleanAgeMode::ColdOnly,
+                &busy,
+                lock_probe,
+                ctrl,
+            )?
         } else {
             Vec::new()
         }
@@ -452,7 +506,7 @@ pub fn run_guard_for_quota(
         Vec::new()
     };
 
-    enforce_drive_quota_units(
+    let mut outcome = enforce_drive_quota_units(
         quota,
         units,
         vault_dir,
@@ -462,7 +516,102 @@ pub fn run_guard_for_quota(
         dev_tool_probe,
         opts,
         ctrl,
-    )
+    )?;
+
+    // Stage 2 escalation: if still > 90% and no offload space, escalate to Warm (LRU-first).
+    // Caller is ALWAYS `PressureCaller::BackgroundGuard`, so Stage 4 (`EmergencyAll`) is impossible.
+    if can_enforce && !outcome.target_reached && !ctrl.is_cancelled() {
+        let (total_now, free_now) = if opts.dry_run {
+            let est_free = outcome
+                .free_before_bytes
+                .saturating_add(outcome.estimated_net_bytes.max(0) as u64);
+            (outcome.total_bytes, est_free.min(outcome.total_bytes))
+        } else {
+            volume_api
+                .get_disk_free_space(drive_root)
+                .unwrap_or((outcome.total_bytes, outcome.free_after_bytes))
+        };
+        let used_now = total_now.saturating_sub(free_now);
+        let plan = plan_pressure_escalation(&PressureEscalationInput {
+            primary_used_bytes: used_now,
+            primary_total_bytes: total_now,
+            has_offload_space: opts.has_offload_space,
+            secondary_used_bytes: None,
+            secondary_total_bytes: None,
+            caller: PressureCaller::BackgroundGuard,
+            explicit_user_emergency: false,
+        });
+        if let Some(stage2) = plan
+            .into_iter()
+            .find(|s| s.kind == PressureStageKind::PrimaryWarmCleanLru)
+        {
+            let warm_units = scan_drive_units_with_mode(
+                &opts.profile_ids,
+                drive_root,
+                stage2.age_mode,
+                &busy,
+                lock_probe,
+                ctrl,
+            )?;
+            let mut stage2_opts = opts.clone();
+            stage2_opts.ignore_cooldown = true;
+            let stage2_outcome = enforce_drive_quota_units(
+                quota,
+                warm_units,
+                vault_dir,
+                db,
+                volume_api,
+                lock_probe,
+                dev_tool_probe,
+                &stage2_opts,
+                ctrl,
+            )?;
+
+            let reason = stage2.reason_key.to_string();
+            if !outcome.escalated_stages.contains(&reason) {
+                outcome.escalated_stages.push(reason.clone());
+            }
+            if !outcome.reasons.contains(&reason) {
+                outcome.reasons.push(reason);
+            }
+            outcome.cleaned_units = outcome
+                .cleaned_units
+                .saturating_add(stage2_outcome.cleaned_units);
+            outcome.cleaned_files = outcome
+                .cleaned_files
+                .saturating_add(stage2_outcome.cleaned_files);
+            outcome.logical_bytes = outcome
+                .logical_bytes
+                .saturating_add(stage2_outcome.logical_bytes);
+            outcome.vault_bytes = outcome
+                .vault_bytes
+                .saturating_add(stage2_outcome.vault_bytes);
+            outcome.direct_deleted_bytes = outcome
+                .direct_deleted_bytes
+                .saturating_add(stage2_outcome.direct_deleted_bytes);
+            outcome.net_freed_bytes = outcome
+                .net_freed_bytes
+                .saturating_add(stage2_outcome.net_freed_bytes);
+            outcome.estimated_net_bytes = outcome
+                .estimated_net_bytes
+                .saturating_add(stage2_outcome.estimated_net_bytes);
+            outcome.free_after_bytes = stage2_outcome.free_after_bytes;
+            outcome.usage_after_ratio = stage2_outcome.usage_after_ratio;
+            outcome.target_reached = stage2_outcome.target_reached;
+            if stage2_outcome.vault_zip.is_some() {
+                outcome.vault_zip = stage2_outcome.vault_zip;
+            }
+            if stage2_outcome.backed_up_to.is_some() {
+                outcome.backed_up_to = stage2_outcome.backed_up_to;
+            }
+            if stage2_outcome.target_reached {
+                outcome.status = stage2_outcome.status;
+                outcome.warning = None;
+            }
+        }
+    }
+
+    Ok(outcome)
 }
 
 fn unit_priority(unit: &CleanUnit) -> u8 {

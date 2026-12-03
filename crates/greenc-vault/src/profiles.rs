@@ -618,8 +618,11 @@ impl PresetProfiles {
                 CacheCleanAgeMode::IncludeWarm => {
                     Duration::from_secs(DEFAULT_HOT_CACHE_MAX_DAYS * 86_400)
                 }
-                CacheCleanAgeMode::ColdOnly | CacheCleanAgeMode::EmergencyAll => {
+                CacheCleanAgeMode::ColdOnly => {
                     Duration::from_secs(DEFAULT_COLD_CACHE_MIN_DAYS * 86_400)
+                }
+                CacheCleanAgeMode::EmergencyAll => {
+                    Duration::from_secs(greenc_scanner::zalo::ZALO_CACHE_MIN_AGE_SECS)
                 }
             };
             if let Some(disc) = greenc_scanner::zalo::discover_zalo_installation(&zalo_opts) {
@@ -672,14 +675,19 @@ impl PresetProfiles {
         lock_probe: &dyn FileLockProbe,
         busy_status: &BusyToolsStatus,
     ) -> Vec<CleanUnit> {
-        let min_age = Duration::from_secs(profile.min_file_age_seconds);
+        let min_age = if mode == CacheCleanAgeMode::EmergencyAll
+            && (profile.id == "browser_cache" || profile.id == "chat_media")
+        {
+            Duration::ZERO
+        } else {
+            Duration::from_secs(profile.min_file_age_seconds)
+        };
 
         if profile.id == "package_managers" {
             let dev_min_age = match mode {
                 CacheCleanAgeMode::IncludeWarm => Duration::from_secs(WARM_DEV_CACHE_MIN_AGE_SECS),
-                CacheCleanAgeMode::ColdOnly | CacheCleanAgeMode::EmergencyAll => {
-                    Duration::from_secs(DEFAULT_DEV_CACHE_MIN_AGE_SECS)
-                }
+                CacheCleanAgeMode::ColdOnly => Duration::from_secs(DEFAULT_DEV_CACHE_MIN_AGE_SECS),
+                CacheCleanAgeMode::EmergencyAll => Duration::ZERO,
             };
             let mut units = Vec::new();
             for dir in target_dirs {
@@ -718,9 +726,8 @@ impl PresetProfiles {
                     CacheCleanAgeMode::IncludeWarm => {
                         matches!(dir_heat.heat, CacheHeat::Cold | CacheHeat::Warm)
                     }
-                    CacheCleanAgeMode::ColdOnly | CacheCleanAgeMode::EmergencyAll => {
-                        dir_heat.heat == CacheHeat::Cold
-                    }
+                    CacheCleanAgeMode::ColdOnly => dir_heat.heat == CacheHeat::Cold,
+                    CacheCleanAgeMode::EmergencyAll => true,
                 };
                 if !heat_allowed {
                     continue;
