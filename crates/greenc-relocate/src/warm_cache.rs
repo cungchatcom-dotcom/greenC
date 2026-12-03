@@ -34,7 +34,7 @@ pub const WARM_CACHE_APP_ID_PREFIX: &str = "warm_cache_";
 
 const SECS_PER_DAY: u64 = 86_400;
 
-/// Environment root directories used to construct the Windows Warm-cache catalog.
+/// Environment root directories used to construct the cross-platform Warm-cache catalog.
 ///
 /// Production code calls [`WarmCacheEnv::from_process_env`]; tests inject temporary directories.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -42,11 +42,20 @@ pub struct WarmCacheEnv {
     pub local_app_data: Option<PathBuf>,
     pub roaming_app_data: Option<PathBuf>,
     pub user_profile: Option<PathBuf>,
+    pub home: Option<PathBuf>,
+    pub xdg_cache_home: Option<PathBuf>,
+    pub xdg_config_home: Option<PathBuf>,
+    pub xdg_data_home: Option<PathBuf>,
 }
 
 impl WarmCacheEnv {
-    /// Builds [`WarmCacheEnv`] from standard Windows environment variables
-    /// (`LOCALAPPDATA`, `APPDATA`, `USERPROFILE`). Empty/blank values map to `None`.
+    /// Builds [`WarmCacheEnv`] from standard OS environment variables:
+    /// - Windows: `LOCALAPPDATA`, `APPDATA`, `USERPROFILE`
+    /// - Linux/macOS: `HOME`, `XDG_CACHE_HOME` (fallback `$HOME/.cache`),
+    ///   `XDG_CONFIG_HOME` (fallback `$HOME/.config`),
+    ///   `XDG_DATA_HOME` (fallback `$HOME/.local/share`)
+    ///
+    /// Empty/blank values map to `None`.
     pub fn from_process_env() -> Self {
         let non_empty_env = |key: &str| {
             std::env::var(key)
@@ -55,10 +64,33 @@ impl WarmCacheEnv {
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from)
         };
-        Self {
-            local_app_data: non_empty_env("LOCALAPPDATA"),
-            roaming_app_data: non_empty_env("APPDATA"),
-            user_profile: non_empty_env("USERPROFILE"),
+        if cfg!(windows) {
+            Self {
+                local_app_data: non_empty_env("LOCALAPPDATA"),
+                roaming_app_data: non_empty_env("APPDATA"),
+                user_profile: non_empty_env("USERPROFILE"),
+                home: None,
+                xdg_cache_home: None,
+                xdg_config_home: None,
+                xdg_data_home: None,
+            }
+        } else {
+            let home = non_empty_env("HOME");
+            let xdg_cache_home =
+                non_empty_env("XDG_CACHE_HOME").or_else(|| home.as_ref().map(|h| h.join(".cache")));
+            let xdg_config_home = non_empty_env("XDG_CONFIG_HOME")
+                .or_else(|| home.as_ref().map(|h| h.join(".config")));
+            let xdg_data_home = non_empty_env("XDG_DATA_HOME")
+                .or_else(|| home.as_ref().map(|h| h.join(".local").join("share")));
+            Self {
+                local_app_data: None,
+                roaming_app_data: None,
+                user_profile: None,
+                home,
+                xdg_cache_home,
+                xdg_config_home,
+                xdg_data_home,
+            }
         }
     }
 }
@@ -195,33 +227,78 @@ pub fn warm_cache_target_path_for_root(target_root: &Path, slug: &str) -> PathBu
         .join(format!("cache_{slug}"))
 }
 
-/// Looks up the owning process names for a `warm_cache_<slug>` record (useful during Undo/Retire).
+/// Parses a target mount/drive specifier (`"D"`, `"D:"`, `"D:\\"`, `"/mnt/data"`, `"/Volumes/Data"`).
+pub fn parse_target_root(raw: &str) -> Option<PathBuf> {
+    if let Some(drive) = parse_windows_drive_letter(raw) {
+        return Some(PathBuf::from(format!("{drive}:\\")));
+    }
+    greenc_core::models::normalize_drive_root(raw).map(PathBuf::from)
+}
+
+/// Validates that `target_root` is an eligible fixed, writable target volume distinct from
+/// `source_root` (Windows: FIXED + NTFS; Unix: FIXED + writable + `ext4|ext3|btrfs|xfs|zfs|apfs|hfs+`
+/// + different `st_dev`).
+pub fn validate_warm_cache_target_root(
+    target_root: &Path,
+    source_root: &Path,
+    volume_api: &dyn Win32VolumeApi,
+) -> greenc_core::error::Result<PathBuf> {
+    CandidateQualificationEngine::check_target_volume_eligible_for_source(
+        source_root,
+        target_root,
+        volume_api,
+    )?;
+    Ok(target_root.to_path_buf())
+}
+
+/// Looks up the owning process names for a `warm_cache_<slug>` record across Windows, Linux, and
+/// macOS catalogs (useful during Undo/Retire).
 pub fn warm_cache_processes_for_app_id(app_id: &str) -> Vec<String> {
     let Some(slug) = app_id.strip_prefix(WARM_CACHE_APP_ID_PREFIX) else {
         return Vec::new();
     };
-    let env = WarmCacheEnv {
+    let all_env = WarmCacheEnv {
         local_app_data: Some(PathBuf::from("L")),
         roaming_app_data: Some(PathBuf::from("R")),
         user_profile: Some(PathBuf::from("U")),
+        home: Some(PathBuf::from("/home/u")),
+        xdg_cache_home: Some(PathBuf::from("/home/u/.cache")),
+        xdg_config_home: Some(PathBuf::from("/home/u/.config")),
+        xdg_data_home: Some(PathBuf::from("/home/u/.local/share")),
     };
-    warm_cache_catalog(&env)
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for entry in warm_cache_catalog_windows(&all_env)
         .into_iter()
-        .find(|e| e.slug == slug)
-        .map(|e| e.processes.iter().map(|p| (*p).to_string()).collect())
-        .unwrap_or_default()
+        .chain(warm_cache_catalog_linux(&all_env))
+        .chain(warm_cache_catalog_macos(&all_env))
+        .filter(|e| e.slug == slug)
+    {
+        for p in entry.processes {
+            if seen.insert(p.to_ascii_lowercase()) {
+                out.push((*p).to_string());
+            }
+        }
+    }
+    out
 }
 
-/// Looks up the [`DevTool`] associated with a `warm_cache_<slug>` record, if any.
+/// Looks up the [`DevTool`] associated with a `warm_cache_<slug>` record across all OS catalogs.
 pub fn warm_cache_dev_tool_for_app_id(app_id: &str) -> Option<DevTool> {
     let slug = app_id.strip_prefix(WARM_CACHE_APP_ID_PREFIX)?;
-    let env = WarmCacheEnv {
+    let all_env = WarmCacheEnv {
         local_app_data: Some(PathBuf::from("L")),
         roaming_app_data: Some(PathBuf::from("R")),
         user_profile: Some(PathBuf::from("U")),
+        home: Some(PathBuf::from("/home/u")),
+        xdg_cache_home: Some(PathBuf::from("/home/u/.cache")),
+        xdg_config_home: Some(PathBuf::from("/home/u/.config")),
+        xdg_data_home: Some(PathBuf::from("/home/u/.local/share")),
     };
-    warm_cache_catalog(&env)
+    warm_cache_catalog_windows(&all_env)
         .into_iter()
+        .chain(warm_cache_catalog_linux(&all_env))
+        .chain(warm_cache_catalog_macos(&all_env))
         .find(|e| e.slug == slug)
         .and_then(|e| match e.kind {
             WarmCacheKind::Dev(tool) => Some(tool),
@@ -264,6 +341,32 @@ fn join_segments(base: &std::path::Path, segments: &[&str]) -> PathBuf {
     path
 }
 
+/// Returns the strict Warm-cache allowlist for `env`.
+///
+/// If Windows env roots (`local_app_data`/`roaming_app_data`/`user_profile`) are populated,
+/// returns the Windows catalog (preserving full backward compatibility for Windows callers & tests).
+/// Otherwise, if Unix env roots (`home`/`xdg_*`) are populated, returns the macOS catalog on macOS
+/// and the Linux catalog on Linux/other Unix.
+pub fn warm_cache_catalog(env: &WarmCacheEnv) -> Vec<WarmCacheEntry> {
+    if env.local_app_data.is_some()
+        || env.roaming_app_data.is_some()
+        || env.user_profile.is_some()
+    {
+        return warm_cache_catalog_windows(env);
+    }
+    if env.home.is_some()
+        || env.xdg_cache_home.is_some()
+        || env.xdg_config_home.is_some()
+        || env.xdg_data_home.is_some()
+    {
+        if cfg!(target_os = "macos") {
+            return warm_cache_catalog_macos(env);
+        }
+        return warm_cache_catalog_linux(env);
+    }
+    Vec::new()
+}
+
 /// Returns the strict Windows Warm-cache allowlist for `env`.
 ///
 /// Safety invariants:
@@ -272,7 +375,7 @@ fn join_segments(base: &std::path::Path, segments: &[&str]) -> PathBuf {
 /// - Chat entries exclude Zalo and Windows MSIX `Packages\*`.
 /// - Dev entries point ONLY to cache subtrees, never `~/.cargo`, `~/.cargo/bin`,
 ///   `credentials.toml`, or `~/.ollama/models`.
-pub fn warm_cache_catalog(env: &WarmCacheEnv) -> Vec<WarmCacheEntry> {
+pub fn warm_cache_catalog_windows(env: &WarmCacheEnv) -> Vec<WarmCacheEntry> {
     let mut entries = Vec::new();
 
     if let Some(ref lad) = env.local_app_data {
@@ -516,7 +619,302 @@ pub fn warm_cache_catalog(env: &WarmCacheEnv) -> Vec<WarmCacheEntry> {
     entries
 }
 
-/// Discovers eligible Warm cache directories from the standard Windows allowlist catalog.
+/// Returns the strict Linux Warm-cache allowlist for `env` (`$XDG_CACHE_HOME`/`$HOME/.cache`,
+/// `$XDG_CONFIG_HOME`/`$HOME/.config`, `$XDG_DATA_HOME`/`$HOME/.local/share`, `$HOME`).
+///
+/// Same allowlist philosophy as Windows: regenerable cache leaves only; never profile/cookie
+/// directories, Zalo, `~/.cargo`, `~/.cargo/bin`, `credentials.toml`, or `~/.ollama/models`.
+pub fn warm_cache_catalog_linux(env: &WarmCacheEnv) -> Vec<WarmCacheEntry> {
+    let mut entries = Vec::new();
+    let cache_home = env
+        .xdg_cache_home
+        .clone()
+        .or_else(|| env.home.as_ref().map(|h| h.join(".cache")));
+    let config_home = env
+        .xdg_config_home
+        .clone()
+        .or_else(|| env.home.as_ref().map(|h| h.join(".config")));
+    let data_home = env
+        .xdg_data_home
+        .clone()
+        .or_else(|| env.home.as_ref().map(|h| join_segments(h, &[".local", "share"])));
+
+    if let Some(ref cache) = cache_home {
+        // Browser caches (allowlisted leaves under $XDG_CACHE_HOME only)
+        entries.push(WarmCacheEntry {
+            slug: "chrome_cache",
+            label: "Google Chrome Cache".to_string(),
+            kind: WarmCacheKind::Browser,
+            path: join_segments(cache, &["google-chrome", "Default", "Cache"]),
+            processes: &["chrome", "google-chrome"],
+        });
+        entries.push(WarmCacheEntry {
+            slug: "chrome_code_cache",
+            label: "Google Chrome Code Cache".to_string(),
+            kind: WarmCacheKind::Browser,
+            path: join_segments(cache, &["google-chrome", "Default", "Code Cache"]),
+            processes: &["chrome", "google-chrome"],
+        });
+        entries.push(WarmCacheEntry {
+            slug: "chromium_cache",
+            label: "Chromium Cache".to_string(),
+            kind: WarmCacheKind::Browser,
+            path: join_segments(cache, &["chromium", "Default", "Cache"]),
+            processes: &["chromium", "chromium-browser"],
+        });
+        entries.push(WarmCacheEntry {
+            slug: "brave_cache",
+            label: "Brave Browser Cache".to_string(),
+            kind: WarmCacheKind::Browser,
+            path: join_segments(
+                cache,
+                &["BraveSoftware", "Brave-Browser", "Default", "Cache"],
+            ),
+            processes: &["brave", "brave-browser"],
+        });
+
+        // Dev caches under $XDG_CACHE_HOME
+        entries.push(WarmCacheEntry {
+            slug: "pip_cache",
+            label: "pip Cache".to_string(),
+            kind: WarmCacheKind::Dev(DevTool::Pip),
+            path: cache.join("pip"),
+            processes: &["pip", "pip3", "python", "python3"],
+        });
+        entries.push(WarmCacheEntry {
+            slug: "uv_cache",
+            label: "uv Cache".to_string(),
+            kind: WarmCacheKind::Dev(DevTool::Pip),
+            path: cache.join("uv"),
+            processes: &["uv"],
+        });
+    }
+
+    if let Some(ref config) = config_home {
+        // Chat cache leaves only (never profiles, tokens, or databases)
+        entries.push(WarmCacheEntry {
+            slug: "discord_cache",
+            label: "Discord Cache".to_string(),
+            kind: WarmCacheKind::Chat,
+            path: join_segments(config, &["discord", "Cache"]),
+            processes: &["Discord", "discord"],
+        });
+        entries.push(WarmCacheEntry {
+            slug: "discord_code_cache",
+            label: "Discord Code Cache".to_string(),
+            kind: WarmCacheKind::Chat,
+            path: join_segments(config, &["discord", "Code Cache"]),
+            processes: &["Discord", "discord"],
+        });
+        entries.push(WarmCacheEntry {
+            slug: "discord_gpu_cache",
+            label: "Discord GPU Cache".to_string(),
+            kind: WarmCacheKind::Chat,
+            path: join_segments(config, &["discord", "GPUCache"]),
+            processes: &["Discord", "discord"],
+        });
+
+        entries.push(WarmCacheEntry {
+            slug: "slack_cache",
+            label: "Slack Cache".to_string(),
+            kind: WarmCacheKind::Chat,
+            path: join_segments(config, &["Slack", "Cache"]),
+            processes: &["Slack", "slack"],
+        });
+        entries.push(WarmCacheEntry {
+            slug: "slack_code_cache",
+            label: "Slack Code Cache".to_string(),
+            kind: WarmCacheKind::Chat,
+            path: join_segments(config, &["Slack", "Code Cache"]),
+            processes: &["Slack", "slack"],
+        });
+        entries.push(WarmCacheEntry {
+            slug: "slack_gpu_cache",
+            label: "Slack GPU Cache".to_string(),
+            kind: WarmCacheKind::Chat,
+            path: join_segments(config, &["Slack", "GPUCache"]),
+            processes: &["Slack", "slack"],
+        });
+    }
+
+    if let Some(ref data) = data_home {
+        entries.push(WarmCacheEntry {
+            slug: "pnpm_store",
+            label: "pnpm Store".to_string(),
+            kind: WarmCacheKind::Dev(DevTool::Npm),
+            path: join_segments(data, &["pnpm", "store"]),
+            processes: &["pnpm", "node"],
+        });
+    }
+
+    if let Some(ref home) = env.home {
+        // Dev cache leaves ONLY (never ~/.cargo, ~/.cargo/bin, credentials.toml, ~/.ollama/models)
+        entries.push(WarmCacheEntry {
+            slug: "cargo_registry_cache",
+            label: "Cargo Registry Cache".to_string(),
+            kind: WarmCacheKind::Dev(DevTool::Cargo),
+            path: join_segments(home, &[".cargo", "registry", "cache"]),
+            processes: &["cargo", "rustc"],
+        });
+        entries.push(WarmCacheEntry {
+            slug: "gradle_caches",
+            label: "Gradle Caches".to_string(),
+            kind: WarmCacheKind::Dev(DevTool::Gradle),
+            path: join_segments(home, &[".gradle", "caches"]),
+            processes: &["gradle", "java"],
+        });
+        entries.push(WarmCacheEntry {
+            slug: "npm_cacache",
+            label: "npm Cache".to_string(),
+            kind: WarmCacheKind::Dev(DevTool::Npm),
+            path: join_segments(home, &[".npm", "_cacache"]),
+            processes: &["npm", "node"],
+        });
+    }
+
+    entries
+}
+
+/// Returns the strict macOS Warm-cache allowlist for `env` (`$HOME/Library/Caches`,
+/// `$HOME/Library/Application Support`, `$HOME`).
+///
+/// Same allowlist philosophy as Windows/Linux: regenerable cache leaves only; never profile/cookie
+/// directories, Zalo, `~/.cargo`, `~/.cargo/bin`, `credentials.toml`, or `~/.ollama/models`.
+pub fn warm_cache_catalog_macos(env: &WarmCacheEnv) -> Vec<WarmCacheEntry> {
+    let mut entries = Vec::new();
+    let Some(ref home) = env.home else {
+        return entries;
+    };
+
+    let caches = join_segments(home, &["Library", "Caches"]);
+    let app_support = join_segments(home, &["Library", "Application Support"]);
+
+    // Browser caches under ~/Library/Caches
+    entries.push(WarmCacheEntry {
+        slug: "chrome_cache",
+        label: "Google Chrome Cache".to_string(),
+        kind: WarmCacheKind::Browser,
+        path: join_segments(&caches, &["Google", "Chrome", "Default", "Cache"]),
+        processes: &["Google Chrome", "chrome"],
+    });
+    entries.push(WarmCacheEntry {
+        slug: "chrome_code_cache",
+        label: "Google Chrome Code Cache".to_string(),
+        kind: WarmCacheKind::Browser,
+        path: join_segments(&caches, &["Google", "Chrome", "Default", "Code Cache"]),
+        processes: &["Google Chrome", "chrome"],
+    });
+    entries.push(WarmCacheEntry {
+        slug: "edge_cache",
+        label: "Microsoft Edge Cache".to_string(),
+        kind: WarmCacheKind::Browser,
+        path: join_segments(&caches, &["Microsoft Edge", "Default", "Cache"]),
+        processes: &["Microsoft Edge", "msedge"],
+    });
+    entries.push(WarmCacheEntry {
+        slug: "brave_cache",
+        label: "Brave Browser Cache".to_string(),
+        kind: WarmCacheKind::Browser,
+        path: join_segments(
+            &caches,
+            &["BraveSoftware", "Brave-Browser", "Default", "Cache"],
+        ),
+        processes: &["Brave Browser", "brave"],
+    });
+
+    // Chat cache leaves under ~/Library/Application Support
+    entries.push(WarmCacheEntry {
+        slug: "discord_cache",
+        label: "Discord Cache".to_string(),
+        kind: WarmCacheKind::Chat,
+        path: join_segments(&app_support, &["discord", "Cache"]),
+        processes: &["Discord", "discord"],
+    });
+    entries.push(WarmCacheEntry {
+        slug: "discord_code_cache",
+        label: "Discord Code Cache".to_string(),
+        kind: WarmCacheKind::Chat,
+        path: join_segments(&app_support, &["discord", "Code Cache"]),
+        processes: &["Discord", "discord"],
+    });
+    entries.push(WarmCacheEntry {
+        slug: "discord_gpu_cache",
+        label: "Discord GPU Cache".to_string(),
+        kind: WarmCacheKind::Chat,
+        path: join_segments(&app_support, &["discord", "GPUCache"]),
+        processes: &["Discord", "discord"],
+    });
+    entries.push(WarmCacheEntry {
+        slug: "slack_cache",
+        label: "Slack Cache".to_string(),
+        kind: WarmCacheKind::Chat,
+        path: join_segments(&app_support, &["Slack", "Cache"]),
+        processes: &["Slack", "slack"],
+    });
+    entries.push(WarmCacheEntry {
+        slug: "slack_code_cache",
+        label: "Slack Code Cache".to_string(),
+        kind: WarmCacheKind::Chat,
+        path: join_segments(&app_support, &["Slack", "Code Cache"]),
+        processes: &["Slack", "slack"],
+    });
+    entries.push(WarmCacheEntry {
+        slug: "slack_gpu_cache",
+        label: "Slack GPU Cache".to_string(),
+        kind: WarmCacheKind::Chat,
+        path: join_segments(&app_support, &["Slack", "GPUCache"]),
+        processes: &["Slack", "slack"],
+    });
+
+    // Dev cache leaves only
+    entries.push(WarmCacheEntry {
+        slug: "cargo_registry_cache",
+        label: "Cargo Registry Cache".to_string(),
+        kind: WarmCacheKind::Dev(DevTool::Cargo),
+        path: join_segments(home, &[".cargo", "registry", "cache"]),
+        processes: &["cargo", "rustc"],
+    });
+    entries.push(WarmCacheEntry {
+        slug: "gradle_caches",
+        label: "Gradle Caches".to_string(),
+        kind: WarmCacheKind::Dev(DevTool::Gradle),
+        path: join_segments(home, &[".gradle", "caches"]),
+        processes: &["gradle", "java"],
+    });
+    entries.push(WarmCacheEntry {
+        slug: "npm_cacache",
+        label: "npm Cache".to_string(),
+        kind: WarmCacheKind::Dev(DevTool::Npm),
+        path: join_segments(home, &[".npm", "_cacache"]),
+        processes: &["npm", "node"],
+    });
+    entries.push(WarmCacheEntry {
+        slug: "pip_cache",
+        label: "pip Cache".to_string(),
+        kind: WarmCacheKind::Dev(DevTool::Pip),
+        path: caches.join("pip"),
+        processes: &["pip", "pip3", "python3"],
+    });
+    entries.push(WarmCacheEntry {
+        slug: "uv_cache",
+        label: "uv Cache".to_string(),
+        kind: WarmCacheKind::Dev(DevTool::Pip),
+        path: caches.join("uv"),
+        processes: &["uv"],
+    });
+    entries.push(WarmCacheEntry {
+        slug: "pnpm_store",
+        label: "pnpm Store".to_string(),
+        kind: WarmCacheKind::Dev(DevTool::Npm),
+        path: join_segments(home, &["Library", "pnpm", "store"]),
+        processes: &["pnpm", "node"],
+    });
+
+    entries
+}
+
+/// Discovers eligible Warm cache directories from the standard allowlist catalog targeting a
+/// Windows drive letter.
 pub fn discover_warm_cache_candidates(
     env: &WarmCacheEnv,
     target_drive: char,
@@ -542,12 +940,67 @@ pub fn discover_warm_cache_candidates(
     )
 }
 
-/// Discovers eligible Warm cache directories from an explicit slice of [`WarmCacheEntry`] items.
-///
-/// Results are sorted LRU-first (oldest `newest_last_used` first, largest `total_bytes` first on ties).
+/// Discovers eligible Warm cache directories from the standard allowlist catalog targeting any
+/// cross-platform mount or Windows drive root (`D:\`, `/mnt/data`, `/Volumes/Data`).
+pub fn discover_warm_cache_candidates_for_root(
+    env: &WarmCacheEnv,
+    target_root: &Path,
+    policy: &CacheHeatPolicy,
+    now: SystemTime,
+    ctrl: &TaskControl,
+    reparse_api: &dyn ReparsePointApi,
+    lock_probe: &dyn FileLockProbe,
+    proc_probe: &dyn ProcessServiceProbe,
+    dev_probe: &dyn DevToolProbe,
+) -> WarmCacheScan {
+    let entries = warm_cache_catalog(env);
+    discover_warm_cache_entries_for_root(
+        &entries,
+        target_root,
+        policy,
+        now,
+        ctrl,
+        reparse_api,
+        lock_probe,
+        proc_probe,
+        dev_probe,
+    )
+}
+
+/// Discovers eligible Warm cache directories from an explicit slice of [`WarmCacheEntry`] items
+/// targeting a Windows drive letter.
 pub fn discover_warm_cache_entries(
     entries: &[WarmCacheEntry],
     target_drive: char,
+    policy: &CacheHeatPolicy,
+    now: SystemTime,
+    ctrl: &TaskControl,
+    reparse_api: &dyn ReparsePointApi,
+    lock_probe: &dyn FileLockProbe,
+    proc_probe: &dyn ProcessServiceProbe,
+    dev_probe: &dyn DevToolProbe,
+) -> WarmCacheScan {
+    let root = PathBuf::from(format!("{}:\\", target_drive.to_ascii_uppercase()));
+    discover_warm_cache_entries_for_root(
+        entries,
+        &root,
+        policy,
+        now,
+        ctrl,
+        reparse_api,
+        lock_probe,
+        proc_probe,
+        dev_probe,
+    )
+}
+
+/// Discovers eligible Warm cache directories from an explicit slice of [`WarmCacheEntry`] items
+/// targeting any cross-platform mount or Windows drive root.
+///
+/// Results are sorted LRU-first (oldest `newest_last_used` first, largest `total_bytes` first on ties).
+pub fn discover_warm_cache_entries_for_root(
+    entries: &[WarmCacheEntry],
+    target_root: &Path,
     policy: &CacheHeatPolicy,
     now: SystemTime,
     ctrl: &TaskControl,
@@ -785,19 +1238,22 @@ pub fn discover_warm_cache_entries(
         }
 
         let processes: Vec<String> = entry.processes.iter().map(|s| (*s).to_string()).collect();
+        let how_desc = if cfg!(windows) {
+            "Chuyển cache ấm sang ổ phụ bằng liên kết NTFS Junction (hoàn tác 1 chạm)"
+        } else {
+            "Chuyển cache ấm sang phân vùng phụ bằng liên kết thư mục symlink (hoàn tác 1 chạm)"
+        };
         let candidate = RelocationCandidate {
             id: warm_cache_app_id(entry.slug),
             name: entry.label.clone(),
             strategy: RelocationStrategyKind::Junction,
             source_path: entry.path.clone(),
-            default_target_path: warm_cache_target_path(target_drive, entry.slug),
+            default_target_path: warm_cache_target_path_for_root(target_root, entry.slug),
             size_bytes: heat.total_bytes,
             file_count: heat.file_count,
             is_locked: false,
             locked_processes: processes.clone(),
-            how_description:
-                "Chuyển cache ấm sang ổ phụ bằng liên kết NTFS Junction (hoàn tác 1 chạm)"
-                    .to_string(),
+            how_description: how_desc.to_string(),
             is_advanced: false,
             is_eligible: true,
             ineligible_reason: None,
@@ -872,6 +1328,80 @@ pub fn execute_warm_cache_offload<F>(
     proc_probe: &dyn ProcessServiceProbe,
     shell_api: &dyn ShellFolderApi,
     ctrl: &TaskControl,
+    on_progress: F,
+) -> WarmCacheOffloadReport
+where
+    F: FnMut(usize, usize, &WarmCacheCandidate, u64, u64, &str),
+{
+    execute_warm_cache_offload_inner(
+        scan,
+        active_relocation_paths,
+        target_drive,
+        None,
+        budget,
+        initial_freed_bytes,
+        db,
+        volume_api,
+        reparse_api,
+        proc_probe,
+        shell_api,
+        ctrl,
+        on_progress,
+    )
+}
+
+/// Cross-platform Warm-cache offload executor targeting any eligible mount or Windows drive root
+/// (`D:\`, `/mnt/data`, `/Volumes/Data`) via [`MoveOptions::target_root`].
+#[allow(clippy::too_many_arguments)]
+pub fn execute_warm_cache_offload_to_root<F>(
+    scan: WarmCacheScan,
+    active_relocation_paths: &[PathBuf],
+    target_root: &Path,
+    budget: Option<&GoalBudget>,
+    initial_freed_bytes: u64,
+    db: &GreenCDb,
+    volume_api: &dyn Win32VolumeApi,
+    reparse_api: &dyn ReparsePointApi,
+    proc_probe: &dyn ProcessServiceProbe,
+    shell_api: &dyn ShellFolderApi,
+    ctrl: &TaskControl,
+    on_progress: F,
+) -> WarmCacheOffloadReport
+where
+    F: FnMut(usize, usize, &WarmCacheCandidate, u64, u64, &str),
+{
+    let target_drive = parse_windows_drive_letter(&target_root.to_string_lossy()).unwrap_or('D');
+    execute_warm_cache_offload_inner(
+        scan,
+        active_relocation_paths,
+        target_drive,
+        Some(target_root.to_path_buf()),
+        budget,
+        initial_freed_bytes,
+        db,
+        volume_api,
+        reparse_api,
+        proc_probe,
+        shell_api,
+        ctrl,
+        on_progress,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_warm_cache_offload_inner<F>(
+    scan: WarmCacheScan,
+    active_relocation_paths: &[PathBuf],
+    target_drive: char,
+    target_root: Option<PathBuf>,
+    budget: Option<&GoalBudget>,
+    initial_freed_bytes: u64,
+    db: &GreenCDb,
+    volume_api: &dyn Win32VolumeApi,
+    reparse_api: &dyn ReparsePointApi,
+    proc_probe: &dyn ProcessServiceProbe,
+    shell_api: &dyn ShellFolderApi,
+    ctrl: &TaskControl,
     mut on_progress: F,
 ) -> WarmCacheOffloadReport
 where
@@ -916,7 +1446,7 @@ where
             &item.candidate,
             MoveOptions {
                 target_drive,
-                target_root: None,
+                target_root: target_root.clone(),
                 custom_target_path: None,
             },
             db,

@@ -12,13 +12,14 @@ use greenc_core::task::TaskControl;
 use greenc_platform::dev_tools::{DevToolProbe, NativeDevToolProbe};
 use greenc_platform::handle::NativeFileLockProbe;
 use greenc_platform::traits::{
-    NativeProcessServiceProbe, NativeReparsePointApi, NativeShellFolderApi,
+    NativeProcessServiceProbe, NativeReparsePointApi, NativeShellFolderApi, Win32VolumeApi,
 };
 use greenc_platform::volume::{list_drives_native, recommend_drive_info, NativeWin32VolumeApi};
 use greenc_relocate::autopilot::overlaps_active_relocation;
 use greenc_relocate::warm_cache::{
-    discover_warm_cache_candidates, execute_warm_cache_offload, parse_windows_drive_letter,
-    validate_warm_cache_target_drive, warm_cache_app_id, WarmCacheEnv, WarmCacheSkipKind,
+    discover_warm_cache_candidates_for_root, execute_warm_cache_offload_to_root, parse_target_root,
+    parse_windows_drive_letter, validate_warm_cache_target_root, warm_cache_app_id, WarmCacheEnv,
+    WarmCacheSkipKind,
 };
 use greenc_vault::archiver::{ArchiveOptions, ArchiverPipeline};
 use greenc_vault::cache_units::is_forbidden_dev_cache_path;
@@ -684,35 +685,41 @@ pub struct WarmCacheOffloadReportDto {
     pub warnings: Vec<String>,
 }
 
-fn extract_source_drive_letter(path: &Path, fallback: char) -> char {
-    let raw = path.to_string_lossy();
-    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
-    let mut chars = stripped.chars();
-    match (chars.next(), chars.next()) {
-        (Some(letter), Some(':')) if letter.is_ascii_alphabetic() => letter.to_ascii_uppercase(),
-        _ => fallback.to_ascii_uppercase(),
+fn format_target_drive_label(root: &Path) -> String {
+    if let Some(letter) = parse_windows_drive_letter(&root.to_string_lossy()) {
+        letter.to_string()
+    } else {
+        root.to_string_lossy().to_string()
     }
 }
 
-fn resolve_secondary_ntfs_drive(
+fn resolve_secondary_offload_root(
     target_drive: Option<&str>,
     state: &AppState,
     vol_api: &NativeWin32VolumeApi,
     require_target: bool,
-) -> std::result::Result<Option<(char, char)>, String> {
+) -> std::result::Result<Option<(PathBuf, PathBuf, char)>, String> {
     let drives = list_drives_native().unwrap_or_default();
-    let sys_letter = drives
-        .iter()
-        .find(|d| d.is_system)
+    let sys_drive = drives.iter().find(|d| d.is_system);
+    let sys_root = sys_drive
+        .map(|d| d.root.clone())
+        .unwrap_or_else(|| {
+            if cfg!(windows) {
+                PathBuf::from("C:\\")
+            } else {
+                PathBuf::from("/")
+            }
+        });
+    let sys_letter = sys_drive
         .map(|d| d.drive_letter)
-        .unwrap_or('C');
+        .unwrap_or(if cfg!(windows) { 'C' } else { '/' });
 
     if let Some(raw) = target_drive {
-        let letter = parse_windows_drive_letter(raw)
-            .ok_or_else(|| format!("Ổ đĩa đích không hợp lệ: '{raw}' (ví dụ: D:)"))?;
-        let valid = validate_warm_cache_target_drive(letter, sys_letter, vol_api)
+        let root = parse_target_root(raw)
+            .ok_or_else(|| format!("Ổ đĩa/phân vùng đích không hợp lệ: '{raw}' (ví dụ: D: hoặc /mnt/data)"))?;
+        let valid = validate_warm_cache_target_root(&root, &sys_root, vol_api)
             .map_err(|e| e.to_string())?;
-        return Ok(Some((valid, sys_letter)));
+        return Ok(Some((valid, sys_root, sys_letter)));
     }
 
     let configured = state
@@ -721,58 +728,55 @@ fn resolve_secondary_ntfs_drive(
         .ok()
         .flatten()
         .and_then(|p| {
-            p.to_string_lossy()
-                .chars()
-                .next()
-                .filter(|c| c.is_ascii_alphabetic())
-        })
-        .map(|c| c.to_ascii_uppercase())
-        .filter(|c| {
-            drives
-                .iter()
-                .any(|d| d.drive_letter == *c && d.is_eligible && !d.is_system)
+            if let Some(letter) =
+                parse_windows_drive_letter(&p.to_string_lossy().chars().take(2).collect::<String>())
+            {
+                drives
+                    .iter()
+                    .find(|d| {
+                        d.drive_letter.eq_ignore_ascii_case(&letter) && d.is_eligible && !d.is_system
+                    })
+                    .map(|d| d.root.clone())
+            } else {
+                drives
+                    .iter()
+                    .filter(|d| d.is_eligible && !d.is_system)
+                    .filter(|d| p.starts_with(&d.root))
+                    .max_by_key(|d| d.root.as_os_str().len())
+                    .map(|d| d.root.clone())
+            }
         });
 
-    let candidate_drive = configured.or_else(|| {
+    let candidate_root = configured.or_else(|| {
         recommend_drive_info(&drives)
             .filter(|d| d.is_eligible && !d.is_system)
-            .map(|d| d.drive_letter)
+            .map(|d| d.root.clone())
     });
 
-    match candidate_drive {
-        Some(letter) => match validate_warm_cache_target_drive(letter, sys_letter, vol_api) {
-            Ok(valid) => Ok(Some((valid, sys_letter))),
+    match candidate_root {
+        Some(root) => match validate_warm_cache_target_root(&root, &sys_root, vol_api) {
+            Ok(valid) => Ok(Some((valid, sys_root, sys_letter))),
             Err(e) if require_target => Err(e.to_string()),
             Err(_) => Ok(None),
         },
         None if require_target => {
-            Err("Không tìm thấy ổ đĩa phụ cố định NTFS khả dụng để chuyển cache ấm.".to_string())
+            Err("Không tìm thấy phân vùng/ổ đĩa phụ cố định khả dụng để chuyển cache ấm.".to_string())
         }
         None => Ok(None),
     }
 }
 
-/// Scans allowlisted Warm caches (7-30 days idle, >= 20 MiB) eligible for NTFS Junction offload.
+/// Scans allowlisted Warm caches (7-30 days idle, >= 20 MiB) eligible for symlink/junction offload.
 #[tauri::command]
 pub async fn scan_warm_cache_offload_candidates(
     target_drive: Option<String>,
     state: State<'_, AppState>,
 ) -> std::result::Result<Vec<WarmCacheOffloadCandidateDto>, String> {
-    if !cfg!(windows) {
-        if target_drive.is_some() {
-            return Err(
-                "Tính năng chuyển cache ấm bằng NTFS Junction chỉ hỗ trợ Windows trong phiên bản này."
-                    .to_string(),
-            );
-        }
-        return Ok(Vec::new());
-    }
-
     let state_inner = state.inner().clone();
     tokio::task::spawn_blocking(move || {
         let vol_api = NativeWin32VolumeApi;
-        let Some((drive_char, sys_letter)) =
-            resolve_secondary_ntfs_drive(target_drive.as_deref(), &state_inner, &vol_api, false)?
+        let Some((target_root, _sys_root, _sys_letter)) =
+            resolve_secondary_offload_root(target_drive.as_deref(), &state_inner, &vol_api, false)?
         else {
             return Ok(Vec::new());
         };
@@ -791,9 +795,9 @@ pub async fn scan_warm_cache_offload_candidates(
             .map(|r| r.source_path)
             .collect();
 
-        let scan = discover_warm_cache_candidates(
+        let scan = discover_warm_cache_candidates_for_root(
             &WarmCacheEnv::from_process_env(),
-            drive_char,
+            &target_root,
             &CacheHeatPolicy::default(),
             SystemTime::now(),
             &task_ctrl,
@@ -808,8 +812,7 @@ pub async fn scan_warm_cache_offload_candidates(
             if overlaps_active_relocation(&item.candidate.source_path, &active_relocs) {
                 continue;
             }
-            let src_drive = extract_source_drive_letter(&item.candidate.source_path, sys_letter);
-            if src_drive == drive_char {
+            if vol_api.is_same_volume(&item.candidate.source_path, &target_root) {
                 continue;
             }
             dtos.push(WarmCacheOffloadCandidateDto {
@@ -832,8 +835,7 @@ pub async fn scan_warm_cache_offload_candidates(
             if overlaps_active_relocation(&skipped.path, &active_relocs) {
                 continue;
             }
-            let src_drive = extract_source_drive_letter(&skipped.path, sys_letter);
-            if src_drive == drive_char {
+            if vol_api.is_same_volume(&skipped.path, &target_root) {
                 continue;
             }
             dtos.push(WarmCacheOffloadCandidateDto {
@@ -852,19 +854,13 @@ pub async fn scan_warm_cache_offload_candidates(
     .map_err(|e| format!("Warm cache scan task failed: {e}"))?
 }
 
-/// Offloads selected Warm cache directories to a fixed NTFS secondary drive behind NTFS Junctions.
+/// Offloads selected Warm cache directories to an eligible secondary drive/mount behind links.
 #[tauri::command]
 pub async fn offload_warm_caches(
     candidate_ids: Vec<String>,
     target_drive: Option<String>,
     state: State<'_, AppState>,
 ) -> std::result::Result<WarmCacheOffloadReportDto, String> {
-    if !cfg!(windows) {
-        return Err(
-            "Tính năng chuyển cache ấm bằng NTFS Junction chỉ hỗ trợ Windows trong phiên bản này."
-                .to_string(),
-        );
-    }
     if candidate_ids.is_empty() {
         return Err("Chưa chọn mục cache ấm nào để chuyển.".to_string());
     }
@@ -880,10 +876,11 @@ pub async fn offload_warm_caches(
     let task_id_worker = task_id.clone();
     let result = tokio::task::spawn_blocking(move || {
         let vol_api = NativeWin32VolumeApi;
-        let (drive_char, sys_letter) =
-            resolve_secondary_ntfs_drive(target_drive.as_deref(), &state_inner, &vol_api, true)?
+        let (target_root, _sys_root, sys_letter) =
+            resolve_secondary_offload_root(target_drive.as_deref(), &state_inner, &vol_api, true)?
                 .ok_or_else(|| {
-                    "Không tìm thấy ổ đĩa phụ cố định NTFS khả dụng để chuyển cache ấm.".to_string()
+                    "Không tìm thấy phân vùng/ổ đĩa phụ cố định khả dụng để chuyển cache ấm."
+                        .to_string()
                 })?;
 
         let reparse_api = NativeReparsePointApi;
@@ -901,9 +898,9 @@ pub async fn offload_warm_caches(
             .collect();
 
         let selected_set: HashSet<String> = candidate_ids.into_iter().collect();
-        let mut scan = discover_warm_cache_candidates(
+        let mut scan = discover_warm_cache_candidates_for_root(
             &WarmCacheEnv::from_process_env(),
-            drive_char,
+            &target_root,
             &CacheHeatPolicy::default(),
             SystemTime::now(),
             &task_ctrl,
@@ -918,8 +915,7 @@ pub async fn offload_warm_caches(
             .retain(|s| selected_set.contains(&warm_cache_app_id(&s.slug)));
 
         for item in &scan.candidates {
-            let src_drive = extract_source_drive_letter(&item.candidate.source_path, sys_letter);
-            validate_warm_cache_target_drive(drive_char, src_drive, &vol_api)
+            validate_warm_cache_target_root(&target_root, &item.candidate.source_path, &vol_api)
                 .map_err(|e| e.to_string())?;
         }
 
@@ -937,10 +933,10 @@ pub async fn offload_warm_caches(
             .checked_sub(Duration::from_millis(200))
             .unwrap_or_else(Instant::now);
 
-        let offload_report = execute_warm_cache_offload(
+        let offload_report = execute_warm_cache_offload_to_root(
             scan,
             &active_relocs,
-            drive_char,
+            &target_root,
             None,
             0,
             &state_inner.db,
@@ -1023,7 +1019,7 @@ pub async fn offload_warm_caches(
             percent: 100,
             phase: "completed".to_string(),
             title: "Hoàn tất chuyển cache ấm sang ổ phụ".to_string(),
-            detail: format!("Đã chuyển {moved_count} mục sang {drive_char}:\\"),
+            detail: format!("Đã chuyển {moved_count} mục sang {}", target_root.display()),
             done_files: moved_count as u64,
             total_files: moved_count as u64,
             done_bytes: offload_report.total_moved_bytes,
@@ -1034,7 +1030,7 @@ pub async fn offload_warm_caches(
 
         Ok(WarmCacheOffloadReportDto {
             task_id: task_id_worker,
-            target_drive: drive_char.to_string(),
+            target_drive: format_target_drive_label(&target_root),
             moved_count,
             total_moved_bytes: offload_report.total_moved_bytes,
             moved_items,

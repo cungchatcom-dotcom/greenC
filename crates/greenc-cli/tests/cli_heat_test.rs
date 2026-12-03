@@ -209,7 +209,7 @@ fn cli_parses_relocate_warm_caches_flags() {
 
 #[cfg(not(windows))]
 #[test]
-fn cli_relocate_warm_caches_exits_cleanly_on_non_windows() {
+fn cli_relocate_warm_caches_validates_unix_mount_and_rejects_same_volume() {
     use greenc_cli::{execute_cli, EXIT_PRECONDITION_BLOCKED};
     use greenc_core::task::TaskControl;
     use std::sync::Arc;
@@ -219,8 +219,17 @@ fn cli_relocate_warm_caches_exits_cleanly_on_non_windows() {
     let db_path = tmp.path().join("greenc.db");
     let ctrl = Arc::new(TaskControl::new());
 
-    let cli =
-        Cli::try_parse_from(["greenc", "relocate", "warm-caches", "--dry-run", "--json"]).unwrap();
+    // Explicitly passing `/` (same volume as system root) must be cleanly blocked with exit 2.
+    let cli = Cli::try_parse_from([
+        "greenc",
+        "relocate",
+        "warm-caches",
+        "--target",
+        "/",
+        "--dry-run",
+        "--json",
+    ])
+    .unwrap();
     let out = execute_cli(cli, &db_path, &ctrl);
 
     assert_eq!(out.exit_code, EXIT_PRECONDITION_BLOCKED);
@@ -229,8 +238,12 @@ fn cli_relocate_warm_caches_exits_cleanly_on_non_windows() {
     assert_eq!(parsed["exit_code"], EXIT_PRECONDITION_BLOCKED);
     let err_msg = parsed["error"].as_str().unwrap_or("");
     assert!(
-        err_msg.contains("Windows only in this version"),
-        "expected clear non-Windows message, got: {err_msg}"
+        !err_msg.contains("Windows only"),
+        "Unix warm-cache offload should now be enabled instead of saying Windows-only, got: {err_msg}"
+    );
+    assert!(
+        err_msg.contains("cùng ổ đĩa") || err_msg.contains("phân vùng"),
+        "expected same-volume or mount validation error, got: {err_msg}"
     );
 }
 

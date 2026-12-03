@@ -40,8 +40,9 @@ use greenc_relocate::compress::InPlaceCompactor;
 use greenc_relocate::known_folders::KnownFolderService;
 use greenc_relocate::mover::{MoveOptions, TransactionalMover};
 use greenc_relocate::warm_cache::{
-    discover_warm_cache_candidates, execute_warm_cache_offload, retire_cold_offloaded_caches,
-    retire_offloaded_caches_with_filter, warm_cache_processes_for_app_id, RetirementHeatFilter,
+    discover_warm_cache_candidates_for_root, execute_warm_cache_offload_to_root, parse_target_root,
+    retire_cold_offloaded_caches, retire_offloaded_caches_with_filter,
+    validate_warm_cache_target_root, warm_cache_processes_for_app_id, RetirementHeatFilter,
     RetirementSkipKind, WarmCacheEnv,
 };
 use greenc_relocate::zalo_move::{is_zalo_auto_move_supported, ZaloMoveOptions, ZaloRelocator};
@@ -511,6 +512,28 @@ pub async fn make_green_now(
                 .filter(|d| d.is_eligible && !d.is_system)
                 .map(|d| d.drive_letter)
         });
+        let backup_root: Option<PathBuf> = opts
+            .target_drive
+            .as_deref()
+            .and_then(parse_target_root)
+            .filter(|root| {
+                drives
+                    .iter()
+                    .any(|d| d.root == *root && d.is_eligible && !d.is_system)
+            })
+            .or_else(|| {
+                backup_drive.and_then(|bdrv| {
+                    drives
+                        .iter()
+                        .find(|d| d.drive_letter == bdrv && d.is_eligible && !d.is_system)
+                        .map(|d| d.root.clone())
+                })
+            })
+            .or_else(|| {
+                recommend_drive_info(&drives)
+                    .filter(|d| d.is_eligible && !d.is_system)
+                    .map(|d| d.root.clone())
+            });
 
         let mut warnings: Vec<String> = Vec::new();
         let mut escalation_reasons: Vec<String> = Vec::new();
@@ -865,10 +888,21 @@ pub async fn make_green_now(
                 }
             }
 
-            // ── Tier 2b: Warm Cache Offload to Secondary Fixed NTFS Drive (Windows) ──
+            // ── Tier 2b: Warm Cache Offload to Secondary Fixed Drive (Windows NTFS / Unix local fs) ──
             if !task_ctrl.is_cancelled() && !budget.is_reached(freed_so_far) {
-                if let Some(bdrv) = backup_drive {
-                    if cfg!(windows) {
+                if let Some(ref broot) = backup_root {
+                    let sys_root = drives
+                        .iter()
+                        .find(|d| d.is_system)
+                        .map(|d| d.root.clone())
+                        .unwrap_or_else(|| {
+                            if cfg!(windows) {
+                                PathBuf::from("C:\\")
+                            } else {
+                                PathBuf::from("/")
+                            }
+                        });
+                    if validate_warm_cache_target_root(broot, &sys_root, &vol_api).is_ok() {
                         let mut active_relocs: Vec<PathBuf> =
                             relocated_paths_done.iter().map(PathBuf::from).collect();
                         for rec in state_inner
@@ -879,9 +913,9 @@ pub async fn make_green_now(
                             active_relocs.push(rec.source_path);
                         }
                         let dev_probe = NativeDevToolProbe;
-                        let warm_scan = discover_warm_cache_candidates(
+                        let warm_scan = discover_warm_cache_candidates_for_root(
                             &WarmCacheEnv::from_process_env(),
-                            bdrv,
+                            broot,
                             &CacheHeatPolicy::default(),
                             SystemTime::now(),
                             &task_ctrl,
@@ -897,6 +931,7 @@ pub async fn make_green_now(
                             .fold(0u64, u64::saturating_add);
                         let st_prog = state_inner.clone();
                         let tid = task_id_worker.clone();
+                        let broot_display = broot.display().to_string();
                         let mut last_idx: usize = 0;
                         let mut prev_item_size: u64 = 0;
                         let mut done_base: u64 = 0;
@@ -904,10 +939,10 @@ pub async fn make_green_now(
                             .checked_sub(Duration::from_millis(200))
                             .unwrap_or_else(Instant::now);
 
-                        let offload_report = execute_warm_cache_offload(
+                        let offload_report = execute_warm_cache_offload_to_root(
                             warm_scan,
                             &active_relocs,
-                            bdrv,
+                            broot,
                             Some(&budget),
                             freed_so_far,
                             &state_inner.db,
@@ -939,7 +974,7 @@ pub async fn make_green_now(
                                     percent: pct.min(51),
                                     phase: "tier2".to_string(),
                                     title: format!(
-                                        "Tầng 2b ({idx}/{total_items}): Đang chuyển {} sang {bdrv}:\\",
+                                        "Tầng 2b ({idx}/{total_items}): Đang chuyển {} sang {broot_display}",
                                         item.candidate.name
                                     ),
                                     detail: rel_file.to_string(),

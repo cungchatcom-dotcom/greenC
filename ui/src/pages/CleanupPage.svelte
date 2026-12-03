@@ -199,7 +199,11 @@
         ? eligible.find((d) => d.drive_letter.toUpperCase() === boot.recommended_drive?.charAt(0).toUpperCase())
         : undefined;
       const chosen = preferred ?? eligible[0] ?? null;
-      secondaryDrive = chosen ? chosen.drive_letter.toUpperCase() : null;
+      secondaryDrive = chosen
+        ? chosen.root.startsWith('/')
+          ? chosen.root
+          : chosen.drive_letter.toUpperCase()
+        : null;
       if (!secondaryDrive) {
         warmCandidates = [];
         selectedWarmIds = [];

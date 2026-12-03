@@ -48,6 +48,7 @@ fn temp_env(tmp: &TempDir) -> WarmCacheEnv {
         local_app_data: Some(local),
         roaming_app_data: Some(roaming),
         user_profile: Some(profile),
+        ..Default::default()
     }
 }
 
@@ -57,6 +58,7 @@ fn catalog_never_yields_protected_browser_or_forbidden_dev_paths() {
         local_app_data: Some(PathBuf::from(r"C:\Users\Alice\AppData\Local")),
         roaming_app_data: Some(PathBuf::from(r"C:\Users\Alice\AppData\Roaming")),
         user_profile: Some(PathBuf::from(r"C:\Users\Alice")),
+        ..Default::default()
     };
     let tmp = TempDir::new().unwrap();
     let unix_env = temp_env(&tmp);
