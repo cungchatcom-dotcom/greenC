@@ -37,7 +37,13 @@ Corrections made after QA review (binding on all phases):
 4. **Target drive lost** (Phase 2/3): when a `warm_cache_*` relocation reports `TargetOffline`, the UI/CLI must tell the user which app's cache link is broken and offer 1-click Undo/cleanup of the dead link. Never silently delete the link.
 5. **`measure_cache_dir_heat` lives in `greenc-vault`** (it needs `detect_atime_reliability` from `greenc-platform`, which depends on `greenc-core`). `greenc-core` holds only the pure types, constants, `classify_age` and the lifted `effective_last_used`.
 6. **mtime-heavy reality on Windows:** NTFS often has last-access updates disabled, so an actively used Chrome cache is classified by mtime. This errs toward Hot (safe). Phase 1 reports must print the measured heat of each cache root so the owner can judge on the real laptop.
-7. Owner decision (3rd answer, open for Phase 3): "idle offloaded cache → delete; still used but primary drive > 90% and nowhere to move → delete". Phase 3 implements the reading in §4.4/§4.5 and asks the owner to confirm before building if the D:-full case is still ambiguous.
+7. **Decision for Phase 3 (owner delegated the choice, 2026-12-03):** 
+   - An offloaded cache idle ≥ 30 days (Cold) is retired (link removed, target deleted) after the idle/lock checks in §4.4.
+   - An offloaded cache still in use (Hot/Warm) stays on the secondary drive.
+   - When the primary drive is > 90% and no secondary drive/mount can take more: escalate on the primary drive Cold → Warm (LRU-first), automatically, including in the background guard.
+   - If the secondary drive itself is > 90% full, retire offloaded Warm caches LRU-first (they are regenerable; the app rebuilds them on the primary drive after the link is removed).
+   - Hot caches are only ever cleaned by an explicit user action (`--emergency` / confirmation dialog), never in the background (see correction 2).
+   - Every escalation step is written to the report with the reason shown to the user.
 
 ---
 
