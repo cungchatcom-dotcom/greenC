@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
+PackageIdentifier: CungChat.GreenC
+PackageVersion: 2.4.2
+MinimumOSVersion: 10.0.18362.0
+InstallerType: inno
+Scope: user
+InstallModes:
+  - interactive
+  - silent
+  - silentWithProgress
+UpgradeBehavior: install
+ProductCode: '{6F1C2B7A-3E4D-4C5B-9A8E-7D2F1B0C9E51}_is1'
+ReleaseDate: 2026-12-03
+AppsAndFeaturesEntries:
+  - DisplayName: GreenC
+    Publisher: Cùng Chat
+    ProductCode: '{6F1C2B7A-3E4D-4C5B-9A8E-7D2F1B0C9E51}_is1'
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/cungchatcom-dotcom/greenC/releases/download/v2.4.2/GreenC-Setup-2.4.2.exe
+    InstallerSha256: 00D3CEA7DB5EAB46D577610DC2B134DE0784CB642247389C937A614D120EF0DD
+ManifestType: installer
+ManifestVersion: 1.6.0
