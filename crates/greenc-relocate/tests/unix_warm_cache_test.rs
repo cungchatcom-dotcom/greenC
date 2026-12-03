@@ -1,5 +1,9 @@
 //! T6 tests: Linux & macOS Warm-cache catalogs, safety invariants, and full end-to-end
 //! fake-HOME/XDG lifecycle on Linux (discover -> real symlink offload -> Undo -> re-offload -> Cold retire).
+//!
+//! The fixtures lay files out in the Linux XDG layout, so this file only compiles on Linux (on macOS
+//! the catalog resolves `~/Library/Caches`, on Windows the imports would be unused).
+#![cfg(target_os = "linux")]
 
 use greenc_core::cache_heat::{CacheHeatPolicy, WARM_CACHE_OFFLOAD_MIN_BYTES};
 use greenc_core::config::is_protected_browser_user_data_path;
@@ -225,7 +229,7 @@ fn unix_warm_cache_target_validation_rejects_same_volume_and_disallowed_fs() {
     );
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[test]
 fn real_unix_fake_home_warm_cache_discover_offload_undo_and_retire_lifecycle() {
     let src_mount = TempDir::new().unwrap();
