@@ -10,6 +10,7 @@ pub mod mover;
 pub mod recovery;
 pub mod verified_copy;
 pub mod vhdx;
+pub mod warm_cache;
 pub mod wsl;
 pub mod zalo_move;
 
@@ -28,6 +29,12 @@ pub use mover::{MoveOptions, TransactionalMover};
 pub use recovery::RecoveryService;
 pub use verified_copy::{remove_dir_all_safe, verified_copy_tree, CopyStats};
 pub use vhdx::{VhdxCompactor, VhdxImageCandidate};
+pub use warm_cache::{
+    discover_warm_cache_candidates, discover_warm_cache_entries, warm_cache_app_id,
+    warm_cache_catalog, warm_cache_processes_for_app_id, warm_cache_target_path,
+    SkippedWarmCache, WarmCacheCandidate, WarmCacheEntry, WarmCacheEnv, WarmCacheKind,
+    WarmCacheScan, WarmCacheSkipKind, WARM_CACHE_APP_ID_PREFIX,
+};
 pub use zalo_move::{
     format_zalo_move_confirmation, is_zalo_auto_move_supported, verify_junction_write_probe,
     verify_zalo_copy_integrity, zalo_auto_move_unsupported_reason, ZaloCopyVerification,

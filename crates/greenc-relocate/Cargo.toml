@@ -10,6 +10,7 @@ store = [
     "greenc-core/store",
     "greenc-platform/store",
     "greenc-storage/store",
+    "greenc-vault/store",
 ]
 
 [dependencies]
@@ -17,6 +18,7 @@ greenc-core.workspace = true
 greenc-platform.workspace = true
 greenc-scanner.workspace = true
 greenc-storage.workspace = true
+greenc-vault.workspace = true
 sha2.workspace = true
 uuid.workspace = true
 serde.workspace = true
