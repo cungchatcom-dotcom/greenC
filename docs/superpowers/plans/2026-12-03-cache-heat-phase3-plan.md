@@ -1,0 +1,43 @@
+# Smart Cache Heat Lifecycle — Phase 3 (Retirement, Disk Pressure, Linux/macOS) Implementation Plan
+
+**Spec:** `docs/superpowers/specs/2026-12-02-smart-cache-heat-lifecycle-design.md` — §1a (corrections 1–7, binding, esp. #7 "Decision for Phase 3"), §4.3–§4.6.
+**Builds on:** Phase 1 (`docs/reports/gc-heat1.md`) and Phase 2 (`docs/reports/gc-heat2.md`, `greenc-relocate/src/warm_cache.rs`).
+**Branch/worktree:** `agy/004-gc-heat3` at `.worktrees/agy-004-gc-heat3`.
+**Tooling rules:** `/home/duong/.local/state/agy-loop/gc-cargo.sh` (absolute path, never `~`); one build/test command at a time; simple shell commands (no `{a,b}`); `greenc-app` does not compile here (GTK) — edit carefully, CI checks it; `ui/node_modules` is symlinked so `cd ui` then `npm run check` works; `graphify query` before grepping; test-first. All decision logic is pure/injected and tested on Linux with the existing fakes; real filesystem tests use tempdirs and a fake HOME (Linux symlinks are testable here for real).
+
+## Order and gating
+Do T1→T7 in order, commit after each. T1–T4 (safety lifecycle) are mandatory before T5–T7 (Unix). If T5–T7 cannot be finished safely, stop after T4, report exactly what is missing; do not leave half-built Unix code enabled (feature must stay Windows-only until its tests pass).
+
+## Tasks
+
+### T1 — `RelocationStatus::Retired` (spec §1a #1)
+- Add `Retired` to `greenc_core::models::RelocationStatus`, `as_str() = "retired"`, and map `"retired"` in `from_str_loose` (today unknown strings fall through to `Done`). No SQLite migration (status is TEXT). Audit every reader of relocation status (`greenc-storage`, `greenc-relocate/src/recovery.rs`, `greenc-app` relocate commands, `ui/src/pages/RelocatePage.svelte`, `RestorePage.svelte`) so a `retired` row is never counted as active, never health-checked (no false `TargetOffline`), never offered Undo, and is shown (if at all) as "Đã thu hồi / Retired". Tests: round-trip, `from_str_loose("retired")`, health check skips retired rows, `list_relocations(Some("done"))` excludes them.
+
+### T2 — Cold retirement of offloaded caches (`greenc-relocate/src/warm_cache.rs`)
+- `retire_cold_offloaded_caches(db, reparse_api, proc_probe, dev_probe, lock_probe, policy, now, ctrl, dry_run)->RetirementReport{retired, kept, skipped_with_reason}`; pure decision core + thin executor.
+- For each `relocations` row with `status == done` and `app_id.starts_with("warm_cache_")`: confirm `target_path` exists and is under a `…\GreenC\Relocated\cache_*` (Unix: `…/GreenC/Relocated/cache_*`) tree (spec §1a #3 — refuse otherwise), `source_path` is still a link to `target_path`; measure heat of `target_path` with `measure_cache_dir_heat`; `!= Cold` → keep. `Cold` → verify owning process / dev tool not running and no locked file, neither path `is_protected_browser_user_data_path`; then remove the link at `source_path`, delete the target tree, set status `retired`, record a savings event (`source_kind` "retire"). On any failure leave state consistent: if link removed but delete failed, mark `needs_review`; never leave a dangling link. A broken/missing target (drive gone) is NOT retired: report "ổ đích mất", keep the row, surface it (spec §1a #4) — never silently delete the link.
+- Tests: Hot/Warm kept, Cold retired, running app skipped, locked file skipped, protected path refused, path outside `Relocated\cache_*` refused, dry run changes nothing, partial failure → `needs_review`, missing target reported not retired. Use real tempdir symlinks on Linux plus fake APIs.
+
+### T3 — Disk-pressure escalation logic (`greenc-core::cache_heat` + `greenc-vault`)
+- Pure `evaluate_emergency_pressure(used_bytes,total_bytes,has_offload_space)->bool` (`> EMERGENCY_PRIMARY_DRIVE_RATIO` and no offload space) and a pure planner `plan_pressure_escalation(...)` returning ordered stages per spec §1a #7: (1) Cold clean + retire Cold; (2) if still > 90% and no offload space: Warm clean on the primary drive (LRU-first) — allowed in background guard; (3) if the secondary drive itself is > 90%: retire offloaded Warm caches LRU-first; (4) Hot caches ONLY when the caller passes `explicit_user_emergency = true` (CLI `--emergency` or a confirmed dialog) — NEVER from `BackgroundGuardian` or `guard run`. Use `CacheCleanAgeMode::EmergencyAll` only for stage 4. Every stage returns a human reason string (vi + en via i18n) for the report.
+- Tests: ratio boundary (0.90 exactly = not emergency; just above = emergency), each stage order, background caller can never reach stage 4, browser profiles/cookies still protected in stage 4.
+
+### T4 — Wire retirement and pressure into the callers
+- `greenc-cli guard run`: run retirement + pressure stages 1–3 (never 4); add `--emergency` flag to `greenc-cli clean` for stage 4 with an interactive-safe confirmation (`--yes` required in non-interactive mode) and `--dry-run` support.
+- `greenc-app` `BackgroundGuardian::run_cycle` (non-deferred cycles only): retirement + stages 1–3. `make_green_now`: Tier 2a also runs retirement first; add Tier 2c = stages 2–3 when primary > 90% and no offload space; stage 4 only via a new Tauri command `emergency_clean_hot_caches(confirm: bool)` that CleanupPage exposes behind a confirmation dialog listing the apps affected (vi + en, all locale files, i18n parity test green).
+- Reports/DTOs show why each escalation happened (spec §4.5 step 4 message, i18n).
+- Tests where possible in `greenc-cli/tests` and pure helpers; greenc-app changes minimal and compile-careful.
+
+### T5 — Generalize the target volume (Unix/macOS), keep Windows behavior identical
+- Add `MoveOptions.target_root: Option<PathBuf>` (keep `target_drive: char` for all existing Windows callers/tests; when `target_root` is `Some` it wins). Add `CandidateQualificationEngine::check_target_volume_eligible_path(target_root,&dyn Win32VolumeApi)`: Windows rule unchanged (FIXED + NTFS); Unix rule: fixed, writable, non-removable mount, `!is_same_volume(source,target_root)`, filesystem in `ext4|ext3|btrfs|xfs|zfs|apfs|hfs+`; reject `vfat|exfat|fat32|tmpfs|nfs|cifs|overlay|fuse*` and removable. Free-space reserve 512 MiB via `get_disk_free_space(target_root)`. Target folder `<root>/GreenC/Relocated/cache_<slug>`.
+- Use the existing Unix `ReparsePointApi` (symlinks) and `NativeVolumeApi` in `greenc-platform/src/unix/`; do not weaken any Phase 2 safety gate. Same-volume detection by `st_dev`.
+- Tests with fake volume API for each filesystem/removable/same-volume case; real tempdir symlink move + Undo on Linux.
+
+### T6 — Unix warm-cache catalog and discovery
+- Extend `warm_cache_catalog` with Linux (`$XDG_CACHE_HOME`/`~/.cache`: `google-chrome/Default/{Cache,Code Cache}`, `chromium/Default/Cache`, `BraveSoftware/Brave-Browser/Default/Cache`, discord/Slack cache dirs, dev caches `~/.cargo/registry/cache`, `~/.gradle/caches`, `~/.npm/_cacache`, `~/.cache/pip`, `~/.cache/uv`, pnpm store) and macOS (`~/Library/Caches/{Google/Chrome/Default/{Cache,Code Cache},Microsoft Edge/Default/Cache,BraveSoftware/Brave-Browser/Default/Cache}` + matching chat/dev caches). Same allowlist philosophy as Windows: cache leaves only; never `~/.cargo`, `~/.ollama/models`, any profile/cookie path; process names per OS (`chrome`, `google-chrome`, `chromium`, `brave`, `Discord`, `Slack`, …).
+- Enable the Warm offload paths on Unix (Tier 2b, CleanupPage section, `greenc-cli relocate warm-caches [--target <mount>]`) with the volume rule from T5; replace the "Windows only" exit with real behavior; keep a clean error when no eligible mount exists.
+- Tests with a fake HOME/XDG tree on this Linux machine (real symlink move/undo/retire against a second tempdir acting as the target "mount" via the fake volume API).
+
+### T7 — Verification and report
+1. `gc-cargo.sh fmt --all` then `--check`. 2. `clippy -p greenc-cli -p greenc-core -p greenc-scanner -p greenc-vault -p greenc-relocate -p greenc-platform -p greenc-storage -p greenc-i18n --all-targets -- -D warnings`. 3. `test` for the same crates, all green, report counts. 4. `cd ui` then `npm run check`. 5. Real CLI run with the fake HOME (`gc-cargo.sh run -q -p greenc-cli -- relocate warm-caches --dry-run --json` and `clean --dry-run`, `guard` dry/suggest paths) — paste output. 6. `ocr doctor`; say so if `ocr review` cannot run.
+- Last commit `docs/reports/gc-heat3.md`: changes per task, counts, outputs, what is Windows-/macOS-untested (macOS and real Windows junction retirement are untested locally), file list, and a **laptop test checklist** (retire a cold offloaded cache with dry-run first; pressure stages on a nearly-full drive in `--dry-run`; `--emergency` confirmation). Working tree clean. Do NOT push, bump versions, or edit unrelated code.
