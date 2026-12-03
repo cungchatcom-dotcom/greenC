@@ -6,19 +6,27 @@
 use crate::autopilot::{overlaps_active_relocation, GoalBudget, LockedAppSummary};
 use crate::candidate::{CandidateQualificationEngine, RelocationCandidate};
 use crate::mover::{MoveOptions, TransactionalMover};
+use crate::verified_copy::{is_meta_reparse_or_symlink, to_extended_io_path};
+use chrono::Utc;
 use greenc_core::cache_heat::{CacheHeat, CacheHeatPolicy, WARM_CACHE_OFFLOAD_MIN_BYTES};
 use greenc_core::config::{is_protected_browser_user_data_path, is_windows_apps_or_packages_path};
 use greenc_core::error::GreenCError;
-use greenc_core::models::{RelocationRecord, RelocationStrategyKind};
+use greenc_core::models::{
+    same_windows_path, RelocationHealthStatus, RelocationRecord, RelocationStatus,
+    RelocationStrategyKind,
+};
 use greenc_core::task::TaskControl;
 use greenc_platform::dev_tools::{BusyToolsStatus, DevTool, DevToolProbe};
 use greenc_platform::traits::{
     FileLockProbe, ProcessServiceProbe, ReparsePointApi, ShellFolderApi, Win32VolumeApi,
 };
-use greenc_storage::db::GreenCDb;
+use greenc_platform::RelocationLock;
+use greenc_storage::db::{GreenCDb, SavingsEventInput};
 use greenc_vault::{measure_cache_dir_heat, DirHeat};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Prefix for `RelocationCandidate::id` and `RelocationRecord::app_id` of Warm-cache offloads.
@@ -175,7 +183,7 @@ pub fn warm_cache_target_path(target_drive: char, slug: &str) -> PathBuf {
     ))
 }
 
-/// Looks up the owning process names for a `warm_cache_<slug>` record (useful during Undo).
+/// Looks up the owning process names for a `warm_cache_<slug>` record (useful during Undo/Retire).
 pub fn warm_cache_processes_for_app_id(app_id: &str) -> Vec<String> {
     let Some(slug) = app_id.strip_prefix(WARM_CACHE_APP_ID_PREFIX) else {
         return Vec::new();
@@ -190,6 +198,50 @@ pub fn warm_cache_processes_for_app_id(app_id: &str) -> Vec<String> {
         .find(|e| e.slug == slug)
         .map(|e| e.processes.iter().map(|p| (*p).to_string()).collect())
         .unwrap_or_default()
+}
+
+/// Looks up the [`DevTool`] associated with a `warm_cache_<slug>` record, if any.
+pub fn warm_cache_dev_tool_for_app_id(app_id: &str) -> Option<DevTool> {
+    let slug = app_id.strip_prefix(WARM_CACHE_APP_ID_PREFIX)?;
+    let env = WarmCacheEnv {
+        local_app_data: Some(PathBuf::from("L")),
+        roaming_app_data: Some(PathBuf::from("R")),
+        user_profile: Some(PathBuf::from("U")),
+    };
+    warm_cache_catalog(&env)
+        .into_iter()
+        .find(|e| e.slug == slug)
+        .and_then(|e| match e.kind {
+            WarmCacheKind::Dev(tool) => Some(tool),
+            _ => None,
+        })
+}
+
+/// Verifies that `path` points strictly to a `<root>/GreenC/Relocated/cache_<slug>` directory
+/// (Windows `\` or Unix `/`), with no `.` or `..` traversal components (spec §1a #3).
+pub fn is_relocated_warm_cache_target_path(path: &Path) -> bool {
+    let raw = path.to_string_lossy();
+    let trimmed = raw
+        .trim()
+        .trim_start_matches(r"\\?\")
+        .trim_start_matches(r"\??\");
+    let segments: Vec<&str> = trimmed
+        .split(['\\', '/'])
+        .filter(|s| !s.is_empty())
+        .collect();
+    if segments.len() < 3 {
+        return false;
+    }
+    if segments.iter().any(|&s| s == "." || s == "..") {
+        return false;
+    }
+    let len = segments.len();
+    let greenc_ok = segments[len - 3].eq_ignore_ascii_case("GreenC");
+    let relocated_ok = segments[len - 2].eq_ignore_ascii_case("Relocated");
+    let leaf = segments[len - 1];
+    let leaf_lower = leaf.to_ascii_lowercase();
+    let cache_ok = leaf_lower.starts_with("cache_") && leaf.len() > "cache_".len();
+    greenc_ok && relocated_ok && cache_ok
 }
 
 fn join_segments(base: &std::path::Path, segments: &[&str]) -> PathBuf {
@@ -896,6 +948,643 @@ where
                 ));
             }
         }
+    }
+
+    report
+}
+
+// ==========================================
+// Phase 3: Cold / Secondary-Pressure Retirement of Offloaded Caches (spec §1a #3, #4, #7; §4.4)
+// ==========================================
+
+/// Controls which offloaded cache heat tiers are eligible for retirement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetirementHeatFilter {
+    /// Normal automatic lifecycle: retire ONLY `CacheHeat::Cold` (>= 30 days idle).
+    ColdOnly,
+    /// Secondary drive > 90% pressure relief: retire `Cold` and `Warm` caches LRU-first
+    /// (never `Hot`).
+    WarmAndColdLru,
+}
+
+/// Structured reason why an offloaded cache relocation record was skipped during retirement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RetirementSkipKind {
+    ProtectedPath,
+    OutsideRelocatedTree,
+    TargetMissing,
+    LinkInvalid,
+    ContainsNestedLink,
+    ProcessRunning,
+    DevToolBusy,
+    FileLocked,
+    LinkRemoveFailed,
+    DeleteFailedNeedsReview,
+}
+
+/// Pure decision produced by [`decide_offloaded_cache_retirement`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RetirementDecision {
+    Retire {
+        bytes: u64,
+        idle_days: u64,
+        heat: CacheHeat,
+        newest_last_used: Option<SystemTime>,
+    },
+    Keep {
+        heat: CacheHeat,
+        bytes: u64,
+        idle_days: Option<u64>,
+        reason: String,
+    },
+    Skip {
+        kind: RetirementSkipKind,
+        reason: String,
+    },
+}
+
+/// An offloaded cache that was retired (or would be retired in dry-run mode).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetiredCacheItem {
+    pub record_id: i64,
+    pub app_id: String,
+    pub app_name: String,
+    pub source_path: PathBuf,
+    pub target_path: PathBuf,
+    pub bytes_freed: u64,
+    pub idle_days: u64,
+    pub heat: CacheHeat,
+    pub dry_run: bool,
+}
+
+/// An offloaded cache intentionally kept because it is still active (`Hot`/`Warm`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeptOffloadedCache {
+    pub record_id: i64,
+    pub app_id: String,
+    pub app_name: String,
+    pub target_path: PathBuf,
+    pub heat: CacheHeat,
+    pub bytes: u64,
+    pub idle_days: Option<u64>,
+    pub reason: String,
+}
+
+/// An offloaded cache skipped during retirement, with a structured reason.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkippedRetirement {
+    pub record_id: i64,
+    pub app_id: String,
+    pub app_name: String,
+    pub source_path: PathBuf,
+    pub target_path: PathBuf,
+    pub kind: RetirementSkipKind,
+    pub reason: String,
+}
+
+/// Aggregated report returned by [`retire_cold_offloaded_caches`] and
+/// [`retire_offloaded_caches_with_filter`].
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RetirementReport {
+    pub retired: Vec<RetiredCacheItem>,
+    pub kept: Vec<KeptOffloadedCache>,
+    pub skipped_with_reason: Vec<SkippedRetirement>,
+    pub total_reclaimed_bytes: u64,
+}
+
+/// Fail-closed check: returns `true` if `root` contains any nested symlink/reparse point or
+/// cannot be read, ensuring retirement never traverses outside the recorded cache tree.
+fn contains_nested_reparse_or_symlink(root: &Path) -> bool {
+    const MAX_DEPTH: usize = 64;
+    let mut stack = vec![(root.to_path_buf(), 0usize)];
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(entries) = fs::read_dir(to_extended_io_path(&dir)) else {
+            return true;
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                return true;
+            };
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(to_extended_io_path(&path)) else {
+                return true;
+            };
+            if is_meta_reparse_or_symlink(&meta) {
+                return true;
+            }
+            if meta.is_dir() && depth < MAX_DEPTH {
+                stack.push((path, depth + 1));
+            }
+        }
+    }
+    false
+}
+
+/// Strictly deletes a directory tree without following symlinks, returning the first I/O error
+/// encountered instead of silently ignoring failures.
+fn remove_dir_all_strict(path: &Path) -> std::io::Result<()> {
+    let io_path = to_extended_io_path(path);
+    let meta = fs::symlink_metadata(&io_path)?;
+    if is_meta_reparse_or_symlink(&meta) || !meta.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "target path is not a regular directory",
+        ));
+    }
+    for entry in fs::read_dir(&io_path)? {
+        let entry = entry?;
+        let child = entry.path();
+        let child_io = to_extended_io_path(&child);
+        let child_meta = fs::symlink_metadata(&child_io)?;
+        if is_meta_reparse_or_symlink(&child_meta) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("refusing to follow nested link {}", child.display()),
+            ));
+        }
+        if child_meta.is_dir() {
+            remove_dir_all_strict(&child)?;
+        } else {
+            fs::remove_file(&child_io)?;
+        }
+    }
+    fs::remove_dir(&io_path)
+}
+
+fn drive_letter_for_savings(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let clean = raw.trim_start_matches(r"\\?\");
+    let bytes = clean.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return (bytes[0] as char).to_ascii_uppercase().to_string();
+    }
+    "/".to_string()
+}
+
+/// Pure decision core evaluating whether a single offloaded `warm_cache_*` relocation record
+/// should be retired, kept, or skipped with a structured reason.
+#[allow(clippy::too_many_arguments)]
+pub fn decide_offloaded_cache_retirement(
+    record: &RelocationRecord,
+    reparse_api: &dyn ReparsePointApi,
+    proc_probe: &dyn ProcessServiceProbe,
+    busy_dev_tools: Option<&BusyToolsStatus>,
+    lock_probe: &dyn FileLockProbe,
+    policy: &CacheHeatPolicy,
+    filter: RetirementHeatFilter,
+    now: SystemTime,
+    ctrl: &TaskControl,
+) -> RetirementDecision {
+    // 1. Browser profile/cookie & WindowsApps/Packages protection on BOTH source and target.
+    if is_protected_browser_user_data_path(&record.source_path)
+        || is_protected_browser_user_data_path(&record.target_path)
+        || is_windows_apps_or_packages_path(&record.source_path)
+        || is_windows_apps_or_packages_path(&record.target_path)
+    {
+        return RetirementDecision::Skip {
+            kind: RetirementSkipKind::ProtectedPath,
+            reason: "Đường dẫn hồ sơ trình duyệt hoặc vùng hệ thống được bảo vệ — từ chối thu hồi"
+                .to_string(),
+        };
+    }
+
+    // 2. Spec §1a #3: target_path MUST be under `<root>/GreenC/Relocated/cache_*`.
+    if !is_relocated_warm_cache_target_path(&record.target_path) {
+        return RetirementDecision::Skip {
+            kind: RetirementSkipKind::OutsideRelocatedTree,
+            reason: format!(
+                "Đích '{}' nằm ngoài cây GreenC/Relocated/cache_* — từ chối thu hồi",
+                record.target_path.display()
+            ),
+        };
+    }
+
+    // 3. Spec §1a #4: missing/offline target drive is NOT retired; never delete the link.
+    let target_meta = match fs::symlink_metadata(to_extended_io_path(&record.target_path)) {
+        Ok(m) => m,
+        Err(_) => {
+            return RetirementDecision::Skip {
+                kind: RetirementSkipKind::TargetMissing,
+                reason: format!(
+                    "Ổ đích mất — không tìm thấy {} (giữ nguyên liên kết và bản ghi để người dùng xử lý)",
+                    record.target_path.display()
+                ),
+            };
+        }
+    };
+    if is_meta_reparse_or_symlink(&target_meta) || !target_meta.is_dir() {
+        return RetirementDecision::Skip {
+            kind: RetirementSkipKind::OutsideRelocatedTree,
+            reason: format!(
+                "Đích '{}' không phải thư mục thực hợp lệ — từ chối thu hồi",
+                record.target_path.display()
+            ),
+        };
+    }
+
+    // 4. Confirm source_path is still a link pointing to record.target_path.
+    if !reparse_api.is_reparse_point(&record.source_path) {
+        return RetirementDecision::Skip {
+            kind: RetirementSkipKind::LinkInvalid,
+            reason: format!(
+                "{} không còn là liên kết tới đích — bỏ qua thu hồi",
+                record.source_path.display()
+            ),
+        };
+    }
+    let link_matches = reparse_api
+        .get_junction_target(&record.source_path)
+        .is_ok_and(|t| same_windows_path(&t, &record.target_path));
+    if !link_matches {
+        return RetirementDecision::Skip {
+            kind: RetirementSkipKind::LinkInvalid,
+            reason: format!(
+                "Liên kết {} đang trỏ sang nơi khác — bỏ qua thu hồi",
+                record.source_path.display()
+            ),
+        };
+    }
+
+    // 5. Spec §1a #3: refuse if target tree contains nested symlinks/reparse points.
+    if contains_nested_reparse_or_symlink(&record.target_path) {
+        return RetirementDecision::Skip {
+            kind: RetirementSkipKind::ContainsNestedLink,
+            reason: format!(
+                "Thư mục đích '{}' chứa liên kết lồng hoặc không đọc được — từ chối thu hồi",
+                record.target_path.display()
+            ),
+        };
+    }
+
+    // 6. Measure heat of target_path.
+    let heat = measure_cache_dir_heat(&record.target_path, policy, now, ctrl);
+    let idle_days = heat
+        .newest_last_used
+        .and_then(|t| now.duration_since(t).ok())
+        .map(|d| d.as_secs() / SECS_PER_DAY);
+
+    let heat_eligible = match filter {
+        RetirementHeatFilter::ColdOnly => heat.heat == CacheHeat::Cold,
+        RetirementHeatFilter::WarmAndColdLru => {
+            matches!(heat.heat, CacheHeat::Cold | CacheHeat::Warm)
+        }
+    };
+    if !heat_eligible {
+        let reason = match heat.heat {
+            CacheHeat::Hot => "Cache đang dùng (Hot < 7 ngày) — giữ nguyên trên ổ phụ".to_string(),
+            CacheHeat::Warm => {
+                "Cache còn ấm (Warm 7–30 ngày) — giữ nguyên trên ổ phụ".to_string()
+            }
+            CacheHeat::Cold => "Cache nguội".to_string(),
+        };
+        return RetirementDecision::Keep {
+            heat: heat.heat,
+            bytes: heat.total_bytes,
+            idle_days,
+            reason,
+        };
+    }
+
+    // 7. Verify owning processes are not running.
+    let mut proc_set = HashSet::new();
+    let mut procs = Vec::new();
+    for p in record
+        .process_names
+        .iter()
+        .cloned()
+        .chain(warm_cache_processes_for_app_id(&record.app_id))
+    {
+        let lower = p.to_lowercase();
+        if !lower.is_empty() && proc_set.insert(lower.clone()) {
+            procs.push(lower);
+        }
+    }
+    let running: Vec<String> = procs
+        .into_iter()
+        .filter(|p| proc_probe.is_process_running(p))
+        .collect();
+    if !running.is_empty() {
+        return RetirementDecision::Skip {
+            kind: RetirementSkipKind::ProcessRunning,
+            reason: format!(
+                "Ứng dụng đang chạy ({}) — tạm bỏ qua thu hồi",
+                running.join(", ")
+            ),
+        };
+    }
+
+    // 8. Verify associated dev tool is not busy (fail-safe on Unknown).
+    if let Some(tool) = warm_cache_dev_tool_for_app_id(&record.app_id) {
+        match busy_dev_tools {
+            Some(BusyToolsStatus::Unknown { reason }) => {
+                return RetirementDecision::Skip {
+                    kind: RetirementSkipKind::DevToolBusy,
+                    reason: format!(
+                        "Không xác định được trạng thái công cụ lập trình (an toàn bỏ qua): {reason}"
+                    ),
+                };
+            }
+            Some(BusyToolsStatus::Known(set)) if set.contains(&tool) => {
+                return RetirementDecision::Skip {
+                    kind: RetirementSkipKind::DevToolBusy,
+                    reason: format!(
+                        "Công cụ {} đang chạy — tạm bỏ qua thu hồi",
+                        tool.display_name_vi()
+                    ),
+                };
+            }
+            _ => {}
+        }
+    }
+
+    // 9. Verify no file inside target_path is locked.
+    if CandidateQualificationEngine::is_path_locked(&record.target_path, lock_probe) {
+        return RetirementDecision::Skip {
+            kind: RetirementSkipKind::FileLocked,
+            reason: format!(
+                "Tệp trong {} đang bị khóa bởi ứng dụng khác — tạm bỏ qua thu hồi",
+                record.target_path.display()
+            ),
+        };
+    }
+
+    let bytes = if heat.total_bytes > 0 {
+        heat.total_bytes
+    } else {
+        record.size_bytes
+    };
+    RetirementDecision::Retire {
+        bytes,
+        idle_days: idle_days.unwrap_or(0),
+        heat: heat.heat,
+        newest_last_used: heat.newest_last_used,
+    }
+}
+
+/// Retires all offloaded `warm_cache_*` caches that have turned `Cold` (>= 30 days idle),
+/// removing the link at `source_path`, deleting `target_path` under `GreenC/Relocated/cache_*`,
+/// marking the DB row `retired`, and recording a `"retire"` savings event.
+#[allow(clippy::too_many_arguments)]
+pub fn retire_cold_offloaded_caches(
+    db: &GreenCDb,
+    reparse_api: &dyn ReparsePointApi,
+    proc_probe: &dyn ProcessServiceProbe,
+    dev_probe: &dyn DevToolProbe,
+    lock_probe: &dyn FileLockProbe,
+    policy: &CacheHeatPolicy,
+    now: SystemTime,
+    ctrl: &TaskControl,
+    dry_run: bool,
+) -> RetirementReport {
+    retire_offloaded_caches_with_filter(
+        db,
+        reparse_api,
+        proc_probe,
+        dev_probe,
+        lock_probe,
+        policy,
+        RetirementHeatFilter::ColdOnly,
+        None,
+        None,
+        now,
+        ctrl,
+        dry_run,
+    )
+}
+
+/// General retirement executor supporting both normal Cold retirement and secondary-drive `> 90%`
+/// Warm LRU retirement (optionally scoped to `target_root_filter` and `target_reclaim_bytes`).
+#[allow(clippy::too_many_arguments)]
+pub fn retire_offloaded_caches_with_filter(
+    db: &GreenCDb,
+    reparse_api: &dyn ReparsePointApi,
+    proc_probe: &dyn ProcessServiceProbe,
+    dev_probe: &dyn DevToolProbe,
+    lock_probe: &dyn FileLockProbe,
+    policy: &CacheHeatPolicy,
+    filter: RetirementHeatFilter,
+    target_root_filter: Option<&Path>,
+    target_reclaim_bytes: Option<u64>,
+    now: SystemTime,
+    ctrl: &TaskControl,
+    dry_run: bool,
+) -> RetirementReport {
+    let mut report = RetirementReport::default();
+
+    let _lock = if dry_run {
+        None
+    } else {
+        match RelocationLock::acquire_for_db(db.path()) {
+            Ok(l) => Some(l),
+            Err(e) => {
+                tracing::warn!("Could not acquire relocation lock for cache retirement: {e}");
+                return report;
+            }
+        }
+    };
+
+    let done_records = match db.list_relocations(Some("done")) {
+        Ok(rows) => rows,
+        Err(e) => {
+            tracing::warn!("Failed to list relocations for retirement: {e}");
+            return report;
+        }
+    };
+
+    let warm_records: Vec<RelocationRecord> = done_records
+        .into_iter()
+        .filter(|r| r.app_id.starts_with(WARM_CACHE_APP_ID_PREFIX))
+        .filter(|r| {
+            target_root_filter
+                .is_none_or(|root| greenc_core::models::is_same_volume(&r.target_path, root))
+        })
+        .collect();
+
+    if warm_records.is_empty() {
+        return report;
+    }
+
+    let busy_dev_tools = warm_records
+        .iter()
+        .any(|r| warm_cache_dev_tool_for_app_id(&r.app_id).is_some())
+        .then(|| dev_probe.detect_busy_tools());
+
+    // Stage 1: pure decisions for every active warm_cache_* relocation record.
+    let mut to_retire: Vec<(RelocationRecord, u64, u64, CacheHeat, Option<SystemTime>)> =
+        Vec::new();
+    for rec in warm_records {
+        if ctrl.is_cancelled() {
+            break;
+        }
+        let rec_id = rec.id.unwrap_or(0);
+        match decide_offloaded_cache_retirement(
+            &rec,
+            reparse_api,
+            proc_probe,
+            busy_dev_tools.as_ref(),
+            lock_probe,
+            policy,
+            filter,
+            now,
+            ctrl,
+        ) {
+            RetirementDecision::Retire {
+                bytes,
+                idle_days,
+                heat,
+                newest_last_used,
+            } => {
+                to_retire.push((rec, bytes, idle_days, heat, newest_last_used));
+            }
+            RetirementDecision::Keep {
+                heat,
+                bytes,
+                idle_days,
+                reason,
+            } => {
+                report.kept.push(KeptOffloadedCache {
+                    record_id: rec_id,
+                    app_id: rec.app_id,
+                    app_name: rec.app_name,
+                    target_path: rec.target_path,
+                    heat,
+                    bytes,
+                    idle_days,
+                    reason,
+                });
+            }
+            RetirementDecision::Skip { kind, reason } => {
+                report.skipped_with_reason.push(SkippedRetirement {
+                    record_id: rec_id,
+                    app_id: rec.app_id,
+                    app_name: rec.app_name,
+                    source_path: rec.source_path,
+                    target_path: rec.target_path,
+                    kind,
+                    reason,
+                });
+            }
+        }
+    }
+
+    // Sort LRU-first: oldest newest_last_used first, then largest bytes descending.
+    to_retire.sort_by(|a, b| {
+        let ts_a = a
+            .4
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let ts_b = b
+            .4
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        ts_a.cmp(&ts_b)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| a.0.app_id.cmp(&b.0.app_id))
+    });
+
+    // Stage 2: thin executor (respects dry_run and optional target_reclaim_bytes).
+    for (mut rec, bytes, idle_days, heat, _) in to_retire {
+        if ctrl.is_cancelled() {
+            break;
+        }
+        if target_reclaim_bytes.is_some_and(|goal| report.total_reclaimed_bytes >= goal) {
+            break;
+        }
+
+        let rec_id = rec.id.unwrap_or(0);
+        if dry_run {
+            report.total_reclaimed_bytes = report.total_reclaimed_bytes.saturating_add(bytes);
+            report.retired.push(RetiredCacheItem {
+                record_id: rec_id,
+                app_id: rec.app_id,
+                app_name: rec.app_name,
+                source_path: rec.source_path,
+                target_path: rec.target_path,
+                bytes_freed: bytes,
+                idle_days,
+                heat,
+                dry_run: true,
+            });
+            continue;
+        }
+
+        // Step A: remove the link at source_path first (so we never leave a dangling link).
+        if let Err(err) = reparse_api.delete_junction(&rec.source_path) {
+            report.skipped_with_reason.push(SkippedRetirement {
+                record_id: rec_id,
+                app_id: rec.app_id,
+                app_name: rec.app_name,
+                source_path: rec.source_path,
+                target_path: rec.target_path,
+                kind: RetirementSkipKind::LinkRemoveFailed,
+                reason: format!("Không gỡ được liên kết nguồn: {err}"),
+            });
+            continue;
+        }
+
+        // Step B: strictly delete the offloaded target tree.
+        if let Err(err) = remove_dir_all_strict(&rec.target_path) {
+            rec.status = RelocationStatus::NeedsReview;
+            rec.health_status = RelocationHealthStatus::LinkBroken;
+            rec.detail = Some(format!(
+                "Đã gỡ liên kết nhưng không xóa hết thư mục đích {} ({err}) — cần kiểm tra thủ công",
+                rec.target_path.display()
+            ));
+            let _ = db.save_relocation(&rec);
+            report.skipped_with_reason.push(SkippedRetirement {
+                record_id: rec_id,
+                app_id: rec.app_id,
+                app_name: rec.app_name,
+                source_path: rec.source_path,
+                target_path: rec.target_path,
+                kind: RetirementSkipKind::DeleteFailedNeedsReview,
+                reason: format!("Đã gỡ liên kết nhưng xóa đích thất bại (needs_review): {err}"),
+            });
+            continue;
+        }
+
+        // Step C: mark row `retired` and record savings event (`source_kind = "retire"`).
+        rec.status = RelocationStatus::Retired;
+        rec.health_status = RelocationHealthStatus::Healthy;
+        rec.detail = Some(match heat {
+            CacheHeat::Cold => {
+                format!("Đã thu hồi cache nguội ({idle_days} ngày không dùng)")
+            }
+            _ => {
+                format!("Đã thu hồi cache ấm do ổ phụ đầy > 90% ({idle_days} ngày không dùng)")
+            }
+        });
+        let _ = db.save_relocation(&rec);
+
+        if bytes > 0 {
+            let now_utc = Utc::now();
+            let _ = db.record_savings_event(&SavingsEventInput {
+                timestamp: now_utc.to_rfc3339(),
+                event_date: now_utc.format("%Y-%m-%d").to_string(),
+                source_kind: "retire".to_string(),
+                source_ref: rec_id.to_string(),
+                app_name: rec.app_name.clone(),
+                category: "cache_retire".to_string(),
+                bytes_freed: bytes,
+                drive_letter: drive_letter_for_savings(&rec.target_path),
+            });
+        }
+
+        report.total_reclaimed_bytes = report.total_reclaimed_bytes.saturating_add(bytes);
+        report.retired.push(RetiredCacheItem {
+            record_id: rec_id,
+            app_id: rec.app_id,
+            app_name: rec.app_name,
+            source_path: rec.source_path,
+            target_path: rec.target_path,
+            bytes_freed: bytes,
+            idle_days,
+            heat,
+            dry_run: false,
+        });
     }
 
     report
