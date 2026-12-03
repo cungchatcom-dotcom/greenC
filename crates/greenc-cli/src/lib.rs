@@ -10,6 +10,7 @@
 
 use chrono::Utc;
 use clap::{Parser, Subcommand};
+use greenc_core::cache_heat::{CacheCleanAgeMode, CacheHeatPolicy};
 use greenc_core::config::{
     default_vault_dir, is_protected_browser_user_data_path, sandbox_demo_dir,
     MIN_VAULT_RESERVE_BYTES,
@@ -48,6 +49,7 @@ use greenc_scanner::zalo::{
 use greenc_storage::db::GreenCDb;
 use greenc_storage::settings::{AppSettings, ThemeMode};
 use greenc_vault::archiver::{ArchiveOptions, ArchiverPipeline};
+use greenc_vault::cache_heat::measure_cache_dir_heat;
 use greenc_vault::cache_units::is_forbidden_dev_cache_path;
 use greenc_vault::canary::CanaryVerifier;
 use greenc_vault::cleanup::{CleanupOptions, DeletionMethod, SafeCleaner};
@@ -109,6 +111,9 @@ pub enum Commands {
     Analyze {
         #[arg(long)]
         include_orphans: bool,
+        /// Include Warm caches (7-30 days idle) in addition to Cold caches (>= 30 days).
+        #[arg(long)]
+        include_warm: bool,
     },
     /// Executes Canary-verified cleanup into the Safe Vault (or previews candidates with `--dry-run`).
     Clean {
@@ -118,6 +123,9 @@ pub enum Commands {
         all: bool,
         #[arg(long)]
         dry_run: bool,
+        /// Include Warm caches (7-30 days idle) in addition to Cold caches (>= 30 days).
+        #[arg(long)]
+        include_warm: bool,
     },
     /// Inspect, restore, or purge Canary Vault quarantine packages.
     Vault {
@@ -591,7 +599,15 @@ fn execute_inner(cli: Cli, db_path: &Path, ctrl: &Arc<TaskControl>) -> Result<se
             }))
         }
 
-        Commands::Analyze { include_orphans } => {
+        Commands::Analyze {
+            include_orphans,
+            include_warm,
+        } => {
+            let age_mode = if include_warm {
+                CacheCleanAgeMode::IncludeWarm
+            } else {
+                CacheCleanAgeMode::ColdOnly
+            };
             let lock_probe = NativeFileLockProbe;
             let mut profile_ids = vec![
                 "windows_temp",
@@ -613,7 +629,12 @@ fn execute_inner(cli: Cli, db_path: &Path, ctrl: &Arc<TaskControl>) -> Result<se
                 if ctrl.is_cancelled() {
                     return Err(GreenCError::Cancelled);
                 }
-                let cands = PresetProfiles::scan_profile_candidates(pid, ctrl, &lock_probe);
+                let cands = PresetProfiles::scan_profile_candidates_with_mode(
+                    pid,
+                    age_mode,
+                    ctrl,
+                    &lock_probe,
+                );
                 if cands.is_empty() {
                     continue;
                 }
@@ -658,6 +679,37 @@ fn execute_inner(cli: Cli, db_path: &Path, ctrl: &Arc<TaskControl>) -> Result<se
                 }
             }
 
+            // Measure heat for every existing browser_cache / chat_media root so owners can
+            // inspect real-world mtime/atime heat tiers on their machine.
+            let now = SystemTime::now();
+            let heat_policy = CacheHeatPolicy::default();
+            let mut cache_heat = Vec::new();
+            for heat_pid in ["browser_cache", "chat_media"] {
+                for dir in PresetProfiles::resolve_profile_paths(heat_pid) {
+                    if ctrl.is_cancelled() {
+                        return Err(GreenCError::Cancelled);
+                    }
+                    if is_protected_browser_user_data_path(&dir) {
+                        continue;
+                    }
+                    let dh = measure_cache_dir_heat(&dir, &heat_policy, now, ctrl);
+                    if dh.is_link {
+                        continue;
+                    }
+                    let idle_days = dh
+                        .newest_last_used
+                        .and_then(|ts| now.duration_since(ts).ok())
+                        .map(|d| d.as_secs() / 86_400);
+                    cache_heat.push(json!({
+                        "profile_id": heat_pid,
+                        "path": dir.to_string_lossy(),
+                        "heat": dh.heat,
+                        "total_bytes": dh.total_bytes,
+                        "idle_days": idle_days,
+                    }));
+                }
+            }
+
             if std::fs::symlink_metadata(&probe_dir)
                 .is_ok_and(|m| !m.file_type().is_symlink() && m.is_dir())
             {
@@ -666,11 +718,22 @@ fn execute_inner(cli: Cli, db_path: &Path, ctrl: &Arc<TaskControl>) -> Result<se
             let count = proposals.len();
             Ok(json!({
                 "proposals": proposals,
+                "cache_heat": cache_heat,
                 "_human": format!("Found {} safe cleanup proposals", count)
             }))
         }
 
-        Commands::Clean { apps, all, dry_run } => {
+        Commands::Clean {
+            apps,
+            all,
+            dry_run,
+            include_warm,
+        } => {
+            let age_mode = if include_warm {
+                CacheCleanAgeMode::IncludeWarm
+            } else {
+                CacheCleanAgeMode::ColdOnly
+            };
             let selected_profiles: Vec<String> = if all || apps.is_empty() {
                 vec![
                     "windows_temp".to_string(),
@@ -692,8 +755,9 @@ fn execute_inner(cli: Cli, db_path: &Path, ctrl: &Arc<TaskControl>) -> Result<se
                 if ctrl.is_cancelled() {
                     return Err(GreenCError::Cancelled);
                 }
-                candidates.extend(PresetProfiles::scan_profile_candidates(
+                candidates.extend(PresetProfiles::scan_profile_candidates_with_mode(
                     pid,
+                    age_mode,
                     ctrl,
                     &lock_probe,
                 ));

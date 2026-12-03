@@ -11,6 +11,6 @@ export const DEFAULT_CLEANUP_PROFILES = [
   'old_versions',
 ];
 
-export function cleanupKey(profileIds: string[]): string {
-  return `cleanup.${[...profileIds].sort().join(',')}`;
+export function cleanupKey(profileIds: string[], includeWarm = false): string {
+  return `cleanup.${includeWarm ? 'warm' : 'cold'}.${[...profileIds].sort().join(',')}`;
 }

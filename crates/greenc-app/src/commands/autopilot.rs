@@ -11,6 +11,9 @@
 
 use crate::state::{AppState, TaskProgressEvent};
 use chrono::Utc;
+use greenc_core::cache_heat::{
+    CacheCleanAgeMode, DEFAULT_COLD_CACHE_MIN_DAYS, DEFAULT_HOT_CACHE_MAX_DAYS,
+};
 use greenc_core::config::{default_vault_dir, MIN_VAULT_RESERVE_BYTES};
 use greenc_core::models::{CleanCandidate, RegenerableCacheMode};
 use greenc_core::task::TaskControl;
@@ -653,14 +656,20 @@ pub async fn make_green_now(
                 budget.bytes_needed,
             );
 
+            let t2_age_mode = if sweep_mode == SweepMode::MaxSpace {
+                CacheCleanAgeMode::IncludeWarm
+            } else {
+                CacheCleanAgeMode::ColdOnly
+            };
             let t2_profiles = tier2_shallow_app_profiles();
             let mut t2_cands = Vec::new();
             for pid in &t2_profiles {
                 if task_ctrl.is_cancelled() {
                     break;
                 }
-                t2_cands.extend(PresetProfiles::scan_profile_candidates(
+                t2_cands.extend(PresetProfiles::scan_profile_candidates_with_mode(
                     pid,
+                    t2_age_mode,
                     &task_ctrl,
                     &lock_probe,
                 ));
@@ -685,6 +694,19 @@ pub async fn make_green_now(
             sort_least_used_first(&mut keyed_t2, |(ts, sz, _)| (*ts, *sz));
             let t2_groups = keyed_t2.into_iter().map(|(_, _, g)| g).collect();
 
+            let ui_lang = state_inner
+                .settings()
+                .get_language()
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| "vi".to_string());
+            let t2_detail_key = if t2_age_mode == CacheCleanAgeMode::IncludeWarm {
+                "Tầng 2 · Xóa cache nguội & ấm (≥ 7 ngày)"
+            } else {
+                "Tầng 2 · Xóa cache nguội (≥ 30 ngày)"
+            };
+            let t2_detail_prefix = state_inner.catalog.tr(&ui_lang, t2_detail_key, &[]);
+
             let t2_ctx = CleanupTierContext {
                 state_inner: &state_inner,
                 task_id: &task_id_worker,
@@ -698,7 +720,7 @@ pub async fn make_green_now(
                 phase_key: "tier2",
                 pct_start: 32,
                 pct_span: 18,
-                detail_prefix: "Tầng 2 · Cache an toàn",
+                detail_prefix: &t2_detail_prefix,
             };
             run_cleanup_groups(
                 t2_groups,
@@ -736,6 +758,11 @@ pub async fn make_green_now(
                     } else {
                         RegenerableCacheMode::Vault
                     };
+                    let zalo_cache_min_age = if t2_age_mode == CacheCleanAgeMode::IncludeWarm {
+                        Duration::from_secs(DEFAULT_HOT_CACHE_MAX_DAYS * 86_400)
+                    } else {
+                        Duration::from_secs(DEFAULT_COLD_CACHE_MIN_DAYS * 86_400)
+                    };
                     if let Ok(zrep) = execute_zalo_cleanup(
                         &disc,
                         &vault_dir,
@@ -747,6 +774,7 @@ pub async fn make_green_now(
                             dry_run: false,
                             mode: zmode,
                             retention_days,
+                            cache_min_age: zalo_cache_min_age,
                             ..Default::default()
                         },
                         &task_ctrl,

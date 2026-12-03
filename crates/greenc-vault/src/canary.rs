@@ -148,30 +148,19 @@ impl CanaryVerifier {
             });
         }
 
-        // 1. Read original candidate file & compute pre-hash
-        let mut original_data = Vec::with_capacity(candidate.size_bytes as usize);
-        let mut f = match File::open(&candidate.path) {
-            Ok(file) => file,
+        // 1. Read original candidate file without bumping its atime & compute pre-hash
+        let original_data = match greenc_platform::read_bytes_noatime(&candidate.path) {
+            Ok(bytes) => bytes,
             Err(e) => {
                 return Ok(CanaryProbeResult {
                     passed: false,
                     sha_matched: false,
                     hardlink_restored: false,
                     duration_ms: start.elapsed().as_millis() as u64,
-                    error_detail: Some(format!("Failed to open candidate file: {}", e)),
+                    error_detail: Some(format!("Failed to read candidate: {}", e)),
                 });
             }
         };
-
-        if let Err(e) = f.read_to_end(&mut original_data) {
-            return Ok(CanaryProbeResult {
-                passed: false,
-                sha_matched: false,
-                hardlink_restored: false,
-                duration_ms: start.elapsed().as_millis() as u64,
-                error_detail: Some(format!("Failed to read candidate: {}", e)),
-            });
-        }
 
         let mut hasher = Sha256::new();
         hasher.update(&original_data);

@@ -206,6 +206,26 @@ pub fn validate_private_staging_dir(
     Ok(())
 }
 
+/// Reads raw file bytes without updating its `atime` when the OS permits (`O_NOATIME` on Linux
+/// for files owned by the current UID), falling back to a regular read otherwise.
+pub fn read_bytes_noatime(path: &Path) -> std::io::Result<Vec<u8>> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::io::Read;
+        use std::os::unix::fs::OpenOptionsExt;
+        if let Ok(mut file) = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOATIME)
+            .open(path)
+        {
+            let mut buf = Vec::new();
+            file.read_to_end(&mut buf)?;
+            return Ok(buf);
+        }
+    }
+    std::fs::read(path)
+}
+
 /// Reads a UTF-8 text file without updating its `atime` when the OS permits (`O_NOATIME` on Linux
 /// for files owned by the current UID), falling back to a regular read otherwise.
 pub fn read_to_string_noatime(path: &Path) -> std::io::Result<String> {

@@ -814,5 +814,9 @@
   "Dọn nhẹ — Chỉ rác thuần túy (Khuyên dùng)": "Light clean — Pure junk only (Recommended)",
   "Chỉ dọn Tầng 1: tệp tạm (Temp), crash dumps và log cũ. Rất nhanh, không đụng vào cache ứng dụng hay di chuyển dữ liệu.": "Tier 1 only: temporary files (Temp), crash dumps, and old logs. Fast, without touching app caches or relocating data.",
   "Dọn sâu tối đa": "Deep maximum clean",
-  "Chạy toàn bộ các tầng (Rác thuần túy → Cache ứng dụng ít dùng → Nén gọn → Chuyển dữ liệu) để giải phóng nhiều dung lượng nhất.": "Runs all tiers (Pure junk → Least-used app caches → Compaction → Data relocation) to reclaim maximum space."
+  "Chạy toàn bộ các tầng (Rác thuần túy → Cache ứng dụng ít dùng → Nén gọn → Chuyển dữ liệu) để giải phóng nhiều dung lượng nhất.": "Runs all tiers (Pure junk → Least-used app caches → Compaction → Data relocation) to reclaim maximum space.",
+  "Bao gồm cache ấm (7–30 ngày)": "Include warm caches (7–30 days)",
+  "Cache nóng (< 7 ngày) luôn được giữ lại để ứng dụng chạy mượt; mặc định chỉ dọn cache nguội (≥ 30 ngày).": "Hot caches (< 7 days) are always kept for app speed; only cold caches (≥ 30 days) are cleaned by default.",
+  "Tầng 2 · Xóa cache nguội (≥ 30 ngày)": "Tier 2 · Clean cold caches (≥ 30 days)",
+  "Tầng 2 · Xóa cache nguội & ấm (≥ 7 ngày)": "Tier 2 · Clean cold & warm caches (≥ 7 days)"
 }

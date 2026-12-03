@@ -573,5 +573,9 @@
   "Dọn nhẹ — Chỉ rác thuần túy (Khuyên dùng)",
   "Chỉ dọn Tầng 1: tệp tạm (Temp), crash dumps và log cũ. Rất nhanh, không đụng vào cache ứng dụng hay di chuyển dữ liệu.",
   "Dọn sâu tối đa",
-  "Chạy toàn bộ các tầng (Rác thuần túy → Cache ứng dụng ít dùng → Nén gọn → Chuyển dữ liệu) để giải phóng nhiều dung lượng nhất."
+  "Chạy toàn bộ các tầng (Rác thuần túy → Cache ứng dụng ít dùng → Nén gọn → Chuyển dữ liệu) để giải phóng nhiều dung lượng nhất.",
+  "Bao gồm cache ấm (7–30 ngày)",
+  "Cache nóng (< 7 ngày) luôn được giữ lại để ứng dụng chạy mượt; mặc định chỉ dọn cache nguội (≥ 30 ngày).",
+  "Tầng 2 · Xóa cache nguội (≥ 30 ngày)",
+  "Tầng 2 · Xóa cache nguội & ấm (≥ 7 ngày)"
 ]

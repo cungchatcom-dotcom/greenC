@@ -279,22 +279,26 @@ export interface VaultRestoreReportDto {
 
 // Cleanup Commands
 export async function scanCleanupCandidates(
-  profileIds?: string[]
+  profileIds?: string[],
+  includeWarm = false
 ): Promise<CleanupCandidateDto[]> {
   return await invoke<CleanupCandidateDto[]>('scan_cleanup_candidates', {
     profileIds: profileIds ?? null,
+    includeWarm,
   });
 }
 
 export async function executeCleanup(
   candidateIds: string[],
   enableVault: boolean,
-  permanent: boolean
+  permanent: boolean,
+  includeWarm = false
 ): Promise<CleanupReportDto> {
   return await changingFiles(() => invoke<CleanupReportDto>('execute_cleanup', {
     candidateIds,
     enableVault,
     permanent,
+    includeWarm,
   }));
 }
 

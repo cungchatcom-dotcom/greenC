@@ -41,8 +41,8 @@ pub use dev_tools::{
 pub use handle::{current_user_uid, is_owned_by_uid};
 pub use handle::{
     ensure_not_protected_system_path, is_file_locked, is_owned_by_current_user,
-    is_trusted_user_dir, query_file_identity, read_to_string_noatime, validate_private_staging_dir,
-    Win32FileIdentity,
+    is_trusted_user_dir, query_file_identity, read_bytes_noatime, read_to_string_noatime,
+    validate_private_staging_dir, Win32FileIdentity,
 };
 #[cfg(windows)]
 pub use handle::{path_to_wide, OwnedHandle};

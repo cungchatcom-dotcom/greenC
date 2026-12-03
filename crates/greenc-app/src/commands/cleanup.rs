@@ -1,6 +1,7 @@
 //! Safe cleanup commands and candidate evaluation (Tasks T030, T036).
 
 use crate::state::{AppState, TaskProgressEvent};
+use greenc_core::cache_heat::CacheCleanAgeMode;
 use greenc_core::config::{default_vault_dir, sandbox_demo_dir, MIN_VAULT_RESERVE_BYTES};
 use greenc_core::task::TaskControl;
 use greenc_platform::handle::NativeFileLockProbe;
@@ -68,8 +69,14 @@ pub struct CleanupReportDto {
 #[tauri::command]
 pub async fn scan_cleanup_candidates(
     profile_ids: Option<Vec<String>>,
+    include_warm: Option<bool>,
     state: State<'_, AppState>,
 ) -> std::result::Result<Vec<CleanupCandidateDto>, String> {
+    let age_mode = if include_warm.unwrap_or(false) {
+        CacheCleanAgeMode::IncludeWarm
+    } else {
+        CacheCleanAgeMode::ColdOnly
+    };
     // Fast-path: Explicit empty profile selection returns empty result immediately
     let active_profiles = match profile_ids {
         None => vec![
@@ -125,7 +132,12 @@ pub async fn scan_cleanup_candidates(
                 eta_seconds: 0,
             });
 
-            let candidates = PresetProfiles::scan_profile_candidates(pid, &task_ctrl, &lock_probe);
+            let candidates = PresetProfiles::scan_profile_candidates_with_mode(
+                pid,
+                age_mode,
+                &task_ctrl,
+                &lock_probe,
+            );
             let profile_meta = PresetProfiles::get_by_id(pid);
 
             if !candidates.is_empty() {
@@ -242,11 +254,17 @@ pub async fn execute_cleanup(
     candidate_ids: Vec<String>,
     enable_vault: bool,
     permanent: bool,
+    include_warm: Option<bool>,
     state: State<'_, AppState>,
 ) -> std::result::Result<CleanupReportDto, String> {
     if candidate_ids.is_empty() {
         return Err("Không có mục nào được chọn để dọn dẹp".to_string());
     }
+    let age_mode = if include_warm.unwrap_or(false) {
+        CacheCleanAgeMode::IncludeWarm
+    } else {
+        CacheCleanAgeMode::ColdOnly
+    };
 
     let task_id = format!("cleanup-exec-{}", chrono::Utc::now().timestamp_millis());
     let task_ctrl = Arc::new(TaskControl::new());
@@ -293,7 +311,12 @@ pub async fn execute_cleanup(
                 i as u64,
                 format!("Kiểm tra lại nhóm {} ({}/{})", pid, i + 1, total_groups),
             );
-            let cands = PresetProfiles::scan_profile_candidates(pid, &task_ctrl, &lock_probe);
+            let cands = PresetProfiles::scan_profile_candidates_with_mode(
+                pid,
+                age_mode,
+                &task_ctrl,
+                &lock_probe,
+            );
             candidates_to_clean.extend(cands);
         }
         emit_prepare(

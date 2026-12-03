@@ -45,6 +45,7 @@
   let isExecuting = $state(false);
   let enableVault = $state(true);
   let isPermanent = $state(false);
+  let includeWarm = $state(false);
 
   // Selected Profile IDs for filtering: includes safe 'old_versions', excludes opt-in 'orphan_radar'
   const allProfiles = [
@@ -92,7 +93,12 @@
 
   function triggerScan(force = false) {
     const profiles = [...selectedProfileIds];
-    return loadScan(cleanupKey(profiles), () => scanCleanupCandidates(profiles), { force });
+    const warm = includeWarm;
+    return loadScan(
+      cleanupKey(profiles, warm),
+      () => scanCleanupCandidates(profiles, warm),
+      { force }
+    );
   }
 
   function toggleProfileFilter(profileId: string) {
@@ -125,6 +131,7 @@
     const selectedIds = selectedCandidates.map((c) => c.id);
     if (selectedIds.length === 0) return;
 
+    const warm = includeWarm;
     cleanupReport = null;
     isExecuting = true;
 
@@ -136,7 +143,7 @@
           phase: 'prepare',
           totalFiles: selectedIds.length,
         },
-        () => executeCleanup(selectedIds, enableVault, isPermanent),
+        () => executeCleanup(selectedIds, enableVault, isPermanent, warm),
         (res, wasMinimized) =>
           wasMinimized
             ? {
@@ -188,6 +195,27 @@
       <RefreshCw class={`h-3.5 w-3.5 ${isLoading ? 'animate-spin' : ''}`} />
       {t('Quét lại')}
     </button>
+  </div>
+
+  <!-- Cache Heat Policy Opt-in Toggle -->
+  <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-subtle/40 px-3.5 py-2.5">
+    <label class="inline-flex items-center gap-2 cursor-pointer select-none">
+      <input
+        type="checkbox"
+        class="h-4 w-4 rounded border-border text-accent focus:ring-accent"
+        bind:checked={includeWarm}
+        disabled={isExecuting}
+        onchange={() => triggerScan(true)}
+      />
+      <span class="text-xs font-medium text-primary">
+        {t('Bao gồm cache ấm (7–30 ngày)')}
+      </span>
+    </label>
+    {#if !includeWarm}
+      <span class="text-[11px] text-secondary">
+        {t('Cache nóng (< 7 ngày) luôn được giữ lại để ứng dụng chạy mượt; mặc định chỉ dọn cache nguội (≥ 30 ngày).')}
+      </span>
+    {/if}
   </div>
 
   <UpdateStatus {savedAt} refreshing={isLoading} failed={loadFailed} />
