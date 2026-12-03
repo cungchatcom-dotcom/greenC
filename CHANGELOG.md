@@ -7,6 +7,20 @@ Ghi thay đổi mới vào mục **Unreleased**. Khi phát hành, `scripts/versi
 
 ## [Unreleased]
 
+## [2.4.2] - 2026-12-03
+
+### Bảo mật dữ liệu
+- GreenC **không bao giờ** dọn cookie, đăng nhập, phiên làm việc hay thư mục hồ sơ của trình duyệt; chỉ dọn các thư mục cache thuần túy (`Cache`, `Code Cache`, `GPUCache`...).
+
+### Cải thiện
+- **Vòng đời cache theo độ nóng (Hot/Warm/Cold)**:
+  - Dọn tự động (Canh gác nền, `guard run`, **Làm xanh ngay** theo mục tiêu, CLI mặc định) chỉ xóa cache **nguội ≥ 30 ngày**; cache dùng trong 7 ngày gần đây (nóng) không bị đụng tới.
+  - Trang Dọn dẹp có công tắc **Bao gồm cache ấm (7–30 ngày)**; CLI có `--include-warm`; `analyze --json` có thêm `cache_heat`.
+  - **Chuyển cache ấm sang ổ phụ** (junction/symlink, giữ liên kết, hoàn tác 1 chạm): Tầng 2b của **Làm xanh ngay**, mục mới ở trang Dọn dẹp và `greenc relocate warm-caches [--target] [--dry-run] [--json]`. Chỉ chạy khi người dùng chủ động, không bao giờ từ Canh gác nền.
+  - **Thu hồi** cache đã chuyển sang ổ phụ khi nguội và không còn dùng (trạng thái `retired`).
+  - **Khi ổ chính > 90%**: leo thang từng bước (nguội → ấm → thu hồi cache ấm ở ổ phụ). Cache nóng chỉ được dọn khi người dùng xác nhận (`clean --emergency --yes` hoặc hộp thoại xác nhận).
+  - Hỗ trợ Linux/macOS cho việc chuyển cache sang ổ phụ (bộ lọc ổ: ext4/btrfs/xfs/zfs/apfs/hfs+, không phải ổ tháo rời/mạng/tạm).
+
 ## [2.4.1] - 2026-11-28
 
 ### Sửa
