@@ -371,8 +371,14 @@ fn cli_clean_emergency_requires_yes_in_noninteractive_and_protects_cookies() {
         String::from_utf8_lossy(&refused.stdout),
         String::from_utf8_lossy(&refused.stderr)
     );
-    assert!(hot_path.exists(), "hot cache must remain untouched when unconfirmed");
-    assert!(cookies_path.exists(), "cookies must always remain untouched");
+    assert!(
+        hot_path.exists(),
+        "hot cache must remain untouched when unconfirmed"
+    );
+    assert!(
+        cookies_path.exists(),
+        "cookies must always remain untouched"
+    );
 }
 
 #[cfg(unix)]
@@ -403,9 +409,7 @@ fn cli_guard_run_retires_cold_offloaded_caches_and_keeps_hot() {
 
     // Cold offloaded cache (45d)
     let cold_src = src_dir.join("ColdCache");
-    let cold_tgt = tmp
-        .path()
-        .join("disk2/GreenC/Relocated/cache_chrome_cache");
+    let cold_tgt = tmp.path().join("disk2/GreenC/Relocated/cache_chrome_cache");
     fs::create_dir_all(&cold_tgt).unwrap();
     let cf = File::create(cold_tgt.join("a.bin")).unwrap();
     cf.set_len(8192).unwrap();
@@ -436,7 +440,7 @@ fn cli_guard_run_retires_cold_offloaded_caches_and_keeps_hot() {
     fs::create_dir_all(&hot_tgt).unwrap();
     let hf = File::create(hot_tgt.join("b.bin")).unwrap();
     hf.set_len(4096).unwrap();
-    let hot_ts = now - Duration::from_secs(1 * DAY);
+    let hot_ts = now - Duration::from_secs(DAY);
     hf.set_times(FileTimes::new().set_modified(hot_ts).set_accessed(hot_ts))
         .unwrap();
     reparse.create_junction(&hot_src, &hot_tgt).unwrap();

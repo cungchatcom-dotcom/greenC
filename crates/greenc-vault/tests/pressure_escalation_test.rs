@@ -27,7 +27,7 @@ fn write_file_with_age(dir: &Path, name: &str, size: u64, ts: SystemTime) -> Pat
 fn emergency_all_scans_hot_regenerable_cache_while_protecting_browser_profiles_and_cookies() {
     let tmp = TempDir::new().unwrap();
     let now = SystemTime::now();
-    let hot_ts = now - Duration::from_secs(1 * DAY);
+    let hot_ts = now - Duration::from_secs(DAY);
 
     let profile_root = tmp
         .path()
@@ -95,11 +95,9 @@ fn emergency_all_scans_hot_regenerable_cache_while_protecting_browser_profiles_a
 fn emergency_all_still_skips_symlinked_cache_roots() {
     let tmp = TempDir::new().unwrap();
     let now = SystemTime::now();
-    let hot_ts = now - Duration::from_secs(1 * DAY);
+    let hot_ts = now - Duration::from_secs(DAY);
 
-    let offloaded_target = tmp
-        .path()
-        .join("disk2/GreenC/Relocated/cache_chrome_cache");
+    let offloaded_target = tmp.path().join("disk2/GreenC/Relocated/cache_chrome_cache");
     write_file_with_age(&offloaded_target, "data_0", 4096, hot_ts);
 
     let link_parent = tmp.path().join("home/.cache/google-chrome/Default");

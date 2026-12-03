@@ -348,9 +348,7 @@ fn join_segments(base: &std::path::Path, segments: &[&str]) -> PathBuf {
 /// Otherwise, if Unix env roots (`home`/`xdg_*`) are populated, returns the macOS catalog on macOS
 /// and the Linux catalog on Linux/other Unix.
 pub fn warm_cache_catalog(env: &WarmCacheEnv) -> Vec<WarmCacheEntry> {
-    if env.local_app_data.is_some()
-        || env.roaming_app_data.is_some()
-        || env.user_profile.is_some()
+    if env.local_app_data.is_some() || env.roaming_app_data.is_some() || env.user_profile.is_some()
     {
         return warm_cache_catalog_windows(env);
     }
@@ -634,10 +632,11 @@ pub fn warm_cache_catalog_linux(env: &WarmCacheEnv) -> Vec<WarmCacheEntry> {
         .xdg_config_home
         .clone()
         .or_else(|| env.home.as_ref().map(|h| h.join(".config")));
-    let data_home = env
-        .xdg_data_home
-        .clone()
-        .or_else(|| env.home.as_ref().map(|h| join_segments(h, &[".local", "share"])));
+    let data_home = env.xdg_data_home.clone().or_else(|| {
+        env.home
+            .as_ref()
+            .map(|h| join_segments(h, &[".local", "share"]))
+    });
 
     if let Some(ref cache) = cache_home {
         // Browser caches (allowlisted leaves under $XDG_CACHE_HOME only)
@@ -1776,9 +1775,7 @@ pub fn decide_offloaded_cache_retirement(
     if !heat_eligible {
         let reason = match heat.heat {
             CacheHeat::Hot => "Cache đang dùng (Hot < 7 ngày) — giữ nguyên trên ổ phụ".to_string(),
-            CacheHeat::Warm => {
-                "Cache còn ấm (Warm 7–30 ngày) — giữ nguyên trên ổ phụ".to_string()
-            }
+            CacheHeat::Warm => "Cache còn ấm (Warm 7–30 ngày) — giữ nguyên trên ổ phụ".to_string(),
             CacheHeat::Cold => "Cache nguội".to_string(),
         };
         return RetirementDecision::Keep {
@@ -2013,16 +2010,14 @@ pub fn retire_offloaded_caches_with_filter(
 
     // Sort LRU-first: oldest newest_last_used first, then largest bytes descending.
     to_retire.sort_by(|a, b| {
-        let ts_a = a
-            .4
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let ts_b = b
-            .4
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+        let ts_a =
+            a.4.and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+        let ts_b =
+            b.4.and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
         ts_a.cmp(&ts_b)
             .then_with(|| b.1.cmp(&a.1))
             .then_with(|| a.0.app_id.cmp(&b.0.app_id))

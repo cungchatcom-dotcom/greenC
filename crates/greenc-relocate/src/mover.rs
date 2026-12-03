@@ -314,13 +314,16 @@ impl TransactionalMover {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("folder");
-        let source_parent = source_path.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| {
-            if cfg!(windows) {
-                PathBuf::from("C:\\")
-            } else {
-                PathBuf::from("/")
-            }
-        });
+        let source_parent = source_path
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| {
+                if cfg!(windows) {
+                    PathBuf::from("C:\\")
+                } else {
+                    PathBuf::from("/")
+                }
+            });
         let moving_dir_name = format!("{source_name}.greenc-moving.{uuid_suffix}");
         let moving_path = source_parent.join(&moving_dir_name);
 

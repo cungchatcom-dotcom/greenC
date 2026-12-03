@@ -143,8 +143,14 @@ fn retire_keeps_hot_and_warm_offloaded_caches() {
     assert!(report.retired.is_empty());
     assert!(report.skipped_with_reason.is_empty());
     assert_eq!(report.kept.len(), 2);
-    assert!(report.kept.iter().any(|k| k.record_id == hot_id && k.heat == CacheHeat::Hot));
-    assert!(report.kept.iter().any(|k| k.record_id == warm_id && k.heat == CacheHeat::Warm));
+    assert!(report
+        .kept
+        .iter()
+        .any(|k| k.record_id == hot_id && k.heat == CacheHeat::Hot));
+    assert!(report
+        .kept
+        .iter()
+        .any(|k| k.record_id == warm_id && k.heat == CacheHeat::Warm));
     assert_eq!(reload(&db, hot_id).status, RelocationStatus::Done);
     assert_eq!(reload(&db, warm_id).status, RelocationStatus::Done);
     assert!(hot_tgt.exists());
@@ -200,7 +206,10 @@ fn retire_cold_offloaded_cache_removes_real_symlink_deletes_target_marks_retired
     assert!(report.kept.is_empty());
     assert!(report.skipped_with_reason.is_empty());
 
-    assert!(fs::symlink_metadata(&src).is_err(), "symlink must be removed");
+    assert!(
+        fs::symlink_metadata(&src).is_err(),
+        "symlink must be removed"
+    );
     assert!(!tgt.exists(), "offloaded target directory must be deleted");
     assert_eq!(reload(&db, rec_id).status, RelocationStatus::Retired);
     assert!(db.list_relocations(Some("done")).unwrap().is_empty());
@@ -242,7 +251,12 @@ fn retire_skips_running_app_and_busy_dev_tool() {
     let dev_tgt = tmp
         .path()
         .join("disk2/GreenC/Relocated/cache_cargo_registry_cache");
-    create_file_with_age(&dev_tgt, "c.crate", 4096, now - Duration::from_secs(40 * DAY));
+    create_file_with_age(
+        &dev_tgt,
+        "c.crate",
+        4096,
+        now - Duration::from_secs(40 * DAY),
+    );
     reparse.create_junction(&dev_src, &dev_tgt).unwrap();
     let dev_id = save_warm_record(
         &db,
@@ -294,7 +308,8 @@ fn retire_skips_when_file_is_locked() {
 
     let src = tmp.path().join("src/slack_cache");
     let tgt = tmp.path().join("disk2/GreenC/Relocated/cache_slack_cache");
-    let locked_file = create_file_with_age(&tgt, "index", 2048, now - Duration::from_secs(50 * DAY));
+    let locked_file =
+        create_file_with_age(&tgt, "index", 2048, now - Duration::from_secs(50 * DAY));
     reparse.create_junction(&src, &tgt).unwrap();
     let id = save_warm_record(
         &db,
@@ -323,7 +338,10 @@ fn retire_skips_when_file_is_locked() {
 
     assert!(report.retired.is_empty());
     assert_eq!(report.skipped_with_reason.len(), 1);
-    assert_eq!(report.skipped_with_reason[0].kind, RetirementSkipKind::FileLocked);
+    assert_eq!(
+        report.skipped_with_reason[0].kind,
+        RetirementSkipKind::FileLocked
+    );
     assert_eq!(reload(&db, id).status, RelocationStatus::Done);
     assert!(tgt.exists());
 }
@@ -362,7 +380,12 @@ fn retire_refuses_protected_browser_profile_and_outside_tree_paths() {
     // Target path outside GreenC/Relocated/cache_*
     let out_src = tmp.path().join("src/random_cache");
     let out_tgt = tmp.path().join("disk2/ImportantUserDocs");
-    create_file_with_age(&out_tgt, "doc.txt", 1024, now - Duration::from_secs(60 * DAY));
+    create_file_with_age(
+        &out_tgt,
+        "doc.txt",
+        1024,
+        now - Duration::from_secs(60 * DAY),
+    );
     reparse.create_junction(&out_src, &out_tgt).unwrap();
     let out_id = save_warm_record(
         &db,
@@ -455,11 +478,14 @@ fn retire_partial_failure_marks_needs_review_and_leaves_no_dangling_link() {
     let src_parent = tmp.path().join("src");
     fs::create_dir_all(&src_parent).unwrap();
     let src = src_parent.join("Cache");
-    let tgt = tmp
-        .path()
-        .join("disk2/GreenC/Relocated/cache_coccoc_cache");
+    let tgt = tmp.path().join("disk2/GreenC/Relocated/cache_coccoc_cache");
     let nested = tgt.join("sub");
-    create_file_with_age(&nested, "locked.bin", 2048, now - Duration::from_secs(40 * DAY));
+    create_file_with_age(
+        &nested,
+        "locked.bin",
+        2048,
+        now - Duration::from_secs(40 * DAY),
+    );
     reparse.create_junction(&src, &tgt).unwrap();
 
     let id = save_warm_record(
@@ -574,9 +600,7 @@ fn retire_refuses_target_containing_nested_symlink() {
     let src_parent = tmp.path().join("src");
     fs::create_dir_all(&src_parent).unwrap();
     let src = src_parent.join("Cache");
-    let tgt = tmp
-        .path()
-        .join("disk2/GreenC/Relocated/cache_chrome_cache");
+    let tgt = tmp.path().join("disk2/GreenC/Relocated/cache_chrome_cache");
     create_file_with_age(&tgt, "data_0", 4096, now - Duration::from_secs(45 * DAY));
     std::os::unix::fs::symlink(&outside, tgt.join("escape")).unwrap();
     reparse.create_junction(&src, &tgt).unwrap();
@@ -624,7 +648,12 @@ fn retire_warm_lru_orders_oldest_first_and_never_retires_hot() {
 
     let older_src = tmp.path().join("src/older");
     let older_tgt = tmp.path().join("disk2/GreenC/Relocated/cache_edge_cache");
-    create_file_with_age(&older_tgt, "f.bin", 4096, now - Duration::from_secs(20 * DAY));
+    create_file_with_age(
+        &older_tgt,
+        "f.bin",
+        4096,
+        now - Duration::from_secs(20 * DAY),
+    );
     reparse.create_junction(&older_src, &older_tgt).unwrap();
     let older_id = save_warm_record(
         &db,
@@ -638,7 +667,12 @@ fn retire_warm_lru_orders_oldest_first_and_never_retires_hot() {
 
     let newer_src = tmp.path().join("src/newer");
     let newer_tgt = tmp.path().join("disk2/GreenC/Relocated/cache_brave_cache");
-    create_file_with_age(&newer_tgt, "f.bin", 4096, now - Duration::from_secs(10 * DAY));
+    create_file_with_age(
+        &newer_tgt,
+        "f.bin",
+        4096,
+        now - Duration::from_secs(10 * DAY),
+    );
     reparse.create_junction(&newer_src, &newer_tgt).unwrap();
     let newer_id = save_warm_record(
         &db,

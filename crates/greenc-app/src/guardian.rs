@@ -677,11 +677,7 @@ impl BackgroundGuardian {
                                 pending_alerts.push(WatchdogAlertEvent {
                                     kind: "secondary_cache_retire".to_string(),
                                     severity: "info".to_string(),
-                                    title: guardian_state.catalog.tr(
-                                        &locale,
-                                        "Đã thu hồi",
-                                        &[],
-                                    ),
+                                    title: guardian_state.catalog.tr(&locale, "Đã thu hồi", &[]),
                                     detail: guardian_state.catalog.tr(
                                         &locale,
                                         STAGE_SECONDARY_WARM_RETIRE_REASON_KEY,

@@ -38,8 +38,9 @@ fn make_drive(root: &str, fs: &str, total: u64, free: u64, is_system: bool) -> D
 
 #[test]
 fn unix_eligible_filesystems_are_accepted() {
-    for fs_name in ["ext4", "ext3", "btrfs", "xfs", "zfs", "apfs", "hfs+", "EXT4", "APFS", "HFS+"]
-    {
+    for fs_name in [
+        "ext4", "ext3", "btrfs", "xfs", "zfs", "apfs", "hfs+", "EXT4", "APFS", "HFS+",
+    ] {
         let root = Path::new("/mnt/data");
         let vol = MockVolumeApi::new(vec![
             make_drive("/", "ext4", 100 * GIB, 20 * GIB, true),
@@ -225,14 +226,12 @@ fn free_space_reserve_path_enforces_512_mib_reserve() {
         exact,
         false,
     )]);
-    assert!(
-        CandidateQualificationEngine::check_free_space_reserve_path(
-            Path::new("/mnt/data"),
-            required,
-            &vol_ok,
-        )
-        .is_ok()
-    );
+    assert!(CandidateQualificationEngine::check_free_space_reserve_path(
+        Path::new("/mnt/data"),
+        required,
+        &vol_ok,
+    )
+    .is_ok());
 
     let vol_short = MockVolumeApi::new(vec![make_drive(
         "/mnt/data",
@@ -241,14 +240,12 @@ fn free_space_reserve_path_enforces_512_mib_reserve() {
         exact - 1,
         false,
     )]);
-    assert!(
-        CandidateQualificationEngine::check_free_space_reserve_path(
-            Path::new("/mnt/data"),
-            required,
-            &vol_short,
-        )
-        .is_err()
-    );
+    assert!(CandidateQualificationEngine::check_free_space_reserve_path(
+        Path::new("/mnt/data"),
+        required,
+        &vol_short,
+    )
+    .is_err());
 }
 
 #[test]
@@ -307,7 +304,7 @@ fn real_unix_symlink_relocate_and_one_click_undo_roundtrip() {
         },
     ]);
 
-    let db = GreenCDb::open(&db_dir.path().join("greenc.db")).unwrap();
+    let db = GreenCDb::open(db_dir.path().join("greenc.db")).unwrap();
     let reparse = NativeReparsePointApi;
     let proc_probe = MockProcessServiceProbe::new();
     let shell_api = MockShellFolderApi::new();
@@ -348,8 +345,14 @@ fn real_unix_symlink_relocate_and_one_click_undo_roundtrip() {
 
     assert_eq!(moved.status, RelocationStatus::Done);
     assert!(reparse.is_reparse_point(&source_dir));
-    assert_eq!(reparse.get_junction_target(&source_dir).unwrap(), target_dir);
-    assert_eq!(fs::read(target_dir.join("a.bin")).unwrap(), b"alpha-payload");
+    assert_eq!(
+        reparse.get_junction_target(&source_dir).unwrap(),
+        target_dir
+    );
+    assert_eq!(
+        fs::read(target_dir.join("a.bin")).unwrap(),
+        b"alpha-payload"
+    );
     assert_eq!(
         fs::read(source_dir.join("sub/b.bin")).unwrap(),
         b"beta-payload"
@@ -369,7 +372,10 @@ fn real_unix_symlink_relocate_and_one_click_undo_roundtrip() {
     assert_eq!(undone.status, RelocationStatus::Undone);
     assert!(!reparse.is_reparse_point(&source_dir));
     assert!(source_dir.is_dir());
-    assert_eq!(fs::read(source_dir.join("a.bin")).unwrap(), b"alpha-payload");
+    assert_eq!(
+        fs::read(source_dir.join("a.bin")).unwrap(),
+        b"alpha-payload"
+    );
     assert_eq!(
         fs::read(source_dir.join("sub/b.bin")).unwrap(),
         b"beta-payload"

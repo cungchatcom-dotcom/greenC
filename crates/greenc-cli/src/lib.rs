@@ -855,7 +855,8 @@ fn execute_inner(cli: Cli, db_path: &Path, ctrl: &Arc<TaskControl>) -> Result<se
                 if !confirmed {
                     return Err(GreenCError::PreconditionBlocked {
                         operation: "clean --emergency".to_string(),
-                        reason: "Người dùng đã hủy thao tác dọn khẩn cấp (--emergency).".to_string(),
+                        reason: "Người dùng đã hủy thao tác dọn khẩn cấp (--emergency)."
+                            .to_string(),
                     });
                 }
             }
@@ -1276,29 +1277,27 @@ fn execute_inner(cli: Cli, db_path: &Path, ctrl: &Arc<TaskControl>) -> Result<se
                         ),
                     })?
                 } else {
-                    let configured_root = settings
-                        .get_data_root()?
-                        .and_then(|p| {
-                            if let Some(letter) = parse_windows_drive_letter(
-                                &p.to_string_lossy().chars().take(2).collect::<String>(),
-                            ) {
-                                drives
-                                    .iter()
-                                    .find(|d| {
-                                        d.drive_letter.eq_ignore_ascii_case(&letter)
-                                            && d.is_eligible
-                                            && !d.is_system
-                                    })
-                                    .map(|d| d.root.clone())
-                            } else {
-                                drives
-                                    .iter()
-                                    .filter(|d| d.is_eligible && !d.is_system)
-                                    .filter(|d| p.starts_with(&d.root))
-                                    .max_by_key(|d| d.root.as_os_str().len())
-                                    .map(|d| d.root.clone())
-                            }
-                        });
+                    let configured_root = settings.get_data_root()?.and_then(|p| {
+                        if let Some(letter) = parse_windows_drive_letter(
+                            &p.to_string_lossy().chars().take(2).collect::<String>(),
+                        ) {
+                            drives
+                                .iter()
+                                .find(|d| {
+                                    d.drive_letter.eq_ignore_ascii_case(&letter)
+                                        && d.is_eligible
+                                        && !d.is_system
+                                })
+                                .map(|d| d.root.clone())
+                        } else {
+                            drives
+                                .iter()
+                                .filter(|d| d.is_eligible && !d.is_system)
+                                .filter(|d| p.starts_with(&d.root))
+                                .max_by_key(|d| d.root.as_os_str().len())
+                                .map(|d| d.root.clone())
+                        }
+                    });
                     configured_root
                         .or_else(|| {
                             recommend_drive_info(&drives)
@@ -1314,13 +1313,13 @@ fn execute_inner(cli: Cli, db_path: &Path, ctrl: &Arc<TaskControl>) -> Result<se
                 let vol_api = NativeWin32VolumeApi;
                 let target_root =
                     validate_warm_cache_target_root(&target_root, &sys_root, &vol_api)?;
-                let target_display =
-                    if let Some(letter) = parse_windows_drive_letter(&target_root.to_string_lossy())
-                    {
-                        format!("{letter}:")
-                    } else {
-                        target_root.to_string_lossy().to_string()
-                    };
+                let target_display = if let Some(letter) =
+                    parse_windows_drive_letter(&target_root.to_string_lossy())
+                {
+                    format!("{letter}:")
+                } else {
+                    target_root.to_string_lossy().to_string()
+                };
 
                 let reparse_api = NativeReparsePointApi;
                 let lock_probe = NativeFileLockProbe;

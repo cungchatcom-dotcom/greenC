@@ -1,9 +1,7 @@
 //! Safe cleanup commands and candidate evaluation (Tasks T030, T036).
 
 use crate::state::{AppState, TaskProgressEvent};
-use greenc_core::cache_heat::{
-    CacheCleanAgeMode, CacheHeatPolicy, STAGE_EMERGENCY_HOT_REASON_KEY,
-};
+use greenc_core::cache_heat::{CacheCleanAgeMode, CacheHeatPolicy, STAGE_EMERGENCY_HOT_REASON_KEY};
 use greenc_core::config::{
     default_vault_dir, is_protected_browser_user_data_path, sandbox_demo_dir,
     MIN_VAULT_RESERVE_BYTES,
@@ -701,22 +699,21 @@ fn resolve_secondary_offload_root(
 ) -> std::result::Result<Option<(PathBuf, PathBuf, char)>, String> {
     let drives = list_drives_native().unwrap_or_default();
     let sys_drive = drives.iter().find(|d| d.is_system);
-    let sys_root = sys_drive
-        .map(|d| d.root.clone())
-        .unwrap_or_else(|| {
-            if cfg!(windows) {
-                PathBuf::from("C:\\")
-            } else {
-                PathBuf::from("/")
-            }
-        });
+    let sys_root = sys_drive.map(|d| d.root.clone()).unwrap_or_else(|| {
+        if cfg!(windows) {
+            PathBuf::from("C:\\")
+        } else {
+            PathBuf::from("/")
+        }
+    });
     let sys_letter = sys_drive
         .map(|d| d.drive_letter)
         .unwrap_or(if cfg!(windows) { 'C' } else { '/' });
 
     if let Some(raw) = target_drive {
-        let root = parse_target_root(raw)
-            .ok_or_else(|| format!("Ổ đĩa/phân vùng đích không hợp lệ: '{raw}' (ví dụ: D: hoặc /mnt/data)"))?;
+        let root = parse_target_root(raw).ok_or_else(|| {
+            format!("Ổ đĩa/phân vùng đích không hợp lệ: '{raw}' (ví dụ: D: hoặc /mnt/data)")
+        })?;
         let valid = validate_warm_cache_target_root(&root, &sys_root, vol_api)
             .map_err(|e| e.to_string())?;
         return Ok(Some((valid, sys_root, sys_letter)));
@@ -734,7 +731,9 @@ fn resolve_secondary_offload_root(
                 drives
                     .iter()
                     .find(|d| {
-                        d.drive_letter.eq_ignore_ascii_case(&letter) && d.is_eligible && !d.is_system
+                        d.drive_letter.eq_ignore_ascii_case(&letter)
+                            && d.is_eligible
+                            && !d.is_system
                     })
                     .map(|d| d.root.clone())
             } else {
@@ -759,9 +758,9 @@ fn resolve_secondary_offload_root(
             Err(e) if require_target => Err(e.to_string()),
             Err(_) => Ok(None),
         },
-        None if require_target => {
-            Err("Không tìm thấy phân vùng/ổ đĩa phụ cố định khả dụng để chuyển cache ấm.".to_string())
-        }
+        None if require_target => Err(
+            "Không tìm thấy phân vùng/ổ đĩa phụ cố định khả dụng để chuyển cache ấm.".to_string(),
+        ),
         None => Ok(None),
     }
 }
@@ -1114,9 +1113,7 @@ pub async fn emergency_clean_hot_caches(
             .into_iter()
             .filter(|c| !c.is_locked)
             .filter(|c| !is_protected_browser_user_data_path(&c.path))
-            .filter(|c| {
-                c.profile_id != "package_managers" || !is_forbidden_dev_cache_path(&c.path)
-            })
+            .filter(|c| c.profile_id != "package_managers" || !is_forbidden_dev_cache_path(&c.path))
             .collect();
 
         let mut affected_apps: Vec<EmergencyHotCachePreviewItemDto> =
@@ -1128,7 +1125,11 @@ pub async fn emergency_clean_hot_caches(
                     bytes: items.iter().map(|c| c.size_bytes).sum(),
                 })
                 .collect();
-        affected_apps.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.app_name.cmp(&b.app_name)));
+        affected_apps.sort_by(|a, b| {
+            b.bytes
+                .cmp(&a.bytes)
+                .then_with(|| a.app_name.cmp(&b.app_name))
+        });
 
         let preview_bytes: u64 = unlocked.iter().map(|c| c.size_bytes).sum();
         if !confirm || unlocked.is_empty() {
@@ -1162,7 +1163,14 @@ pub async fn emergency_clean_hot_caches(
             ..Default::default()
         });
         let manifest = pipeline
-            .archive_candidates(0, "EmergencyHotCache", &unlocked, &vol_api, &task_ctrl, |_| {})
+            .archive_candidates(
+                0,
+                "EmergencyHotCache",
+                &unlocked,
+                &vol_api,
+                &task_ctrl,
+                |_| {},
+            )
             .map_err(|e| format!("Không thể nén vào Kho an toàn trước khi dọn khẩn cấp: {e}"))?;
         let zip_p = vault_dir.join(format!("{}.zip", manifest.archive_id));
         let man_p = vault_dir.join(format!("{}.manifest.json", manifest.archive_id));

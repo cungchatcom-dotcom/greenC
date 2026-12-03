@@ -165,7 +165,9 @@ fn linux_and_macos_catalogs_cover_allowlisted_caches_and_never_yield_protected_p
 
     // Verify helper lookups include Unix slugs & process names
     let chrome_procs = warm_cache_processes_for_app_id("warm_cache_chrome_cache");
-    assert!(chrome_procs.iter().any(|p| p == "google-chrome" || p == "chrome"));
+    assert!(chrome_procs
+        .iter()
+        .any(|p| p == "google-chrome" || p == "chrome"));
     let chromium_procs = warm_cache_processes_for_app_id("warm_cache_chromium_cache");
     assert!(chromium_procs.iter().any(|p| p == "chromium"));
     assert_eq!(
@@ -237,7 +239,7 @@ fn real_unix_fake_home_warm_cache_discover_offload_undo_and_retire_lifecycle() {
 
     let now = SystemTime::now();
     let warm_time = now - Duration::from_secs(15 * SECS_PER_DAY);
-    let hot_time = now - Duration::from_secs(1 * SECS_PER_DAY);
+    let hot_time = now - Duration::from_secs(SECS_PER_DAY);
     let cold_time = now - Duration::from_secs(45 * SECS_PER_DAY);
 
     let min_bytes = (WARM_CACHE_OFFLOAD_MIN_BYTES as usize) + 64 * 1024;
@@ -292,7 +294,7 @@ fn real_unix_fake_home_warm_cache_discover_offload_undo_and_retire_lifecycle() {
         },
     ]);
 
-    let db = GreenCDb::open(&db_dir.path().join("greenc.db")).unwrap();
+    let db = GreenCDb::open(db_dir.path().join("greenc.db")).unwrap();
     let reparse = NativeReparsePointApi;
     let lock_probe = MockFileLockProbe::new();
     let proc_probe = MockProcessServiceProbe::new();
@@ -314,7 +316,11 @@ fn real_unix_fake_home_warm_cache_discover_offload_undo_and_retire_lifecycle() {
         &dev_probe,
     );
 
-    assert_eq!(scan.candidates.len(), 1, "only Warm Chrome cache should match");
+    assert_eq!(
+        scan.candidates.len(),
+        1,
+        "only Warm Chrome cache should match"
+    );
     let cand = &scan.candidates[0];
     assert_eq!(cand.candidate.id, "warm_cache_chrome_cache");
     assert!(is_relocated_warm_cache_target_path(
@@ -327,9 +333,9 @@ fn real_unix_fake_home_warm_cache_discover_offload_undo_and_retire_lifecycle() {
         "Hot Chromium cache must be skipped as HotInUse"
     );
     assert!(
-        scan.skipped
-            .iter()
-            .any(|s| s.slug == "cargo_registry_cache" && s.kind == WarmCacheSkipKind::ColdForCleanup),
+        scan.skipped.iter().any(
+            |s| s.slug == "cargo_registry_cache" && s.kind == WarmCacheSkipKind::ColdForCleanup
+        ),
         "Cold Cargo cache must be skipped as ColdForCleanup"
     );
 
@@ -349,7 +355,11 @@ fn real_unix_fake_home_warm_cache_discover_offload_undo_and_retire_lifecycle() {
         |_, _, _, _, _, _| {},
     );
     assert_eq!(offload.moved.len(), 1);
-    assert!(offload.warnings.is_empty(), "warnings: {:?}", offload.warnings);
+    assert!(
+        offload.warnings.is_empty(),
+        "warnings: {:?}",
+        offload.warnings
+    );
     let moved_rec = &offload.moved[0].record;
     assert_eq!(moved_rec.status, RelocationStatus::Done);
     assert!(reparse.is_reparse_point(&chrome_cache));
@@ -420,7 +430,11 @@ fn real_unix_fake_home_warm_cache_discover_offload_undo_and_retire_lifecycle() {
         &ctrl,
         false,
     );
-    assert_eq!(retire.retired.len(), 1, "Cold offloaded cache should be retired");
+    assert_eq!(
+        retire.retired.len(),
+        1,
+        "Cold offloaded cache should be retired"
+    );
     assert_eq!(retire.retired[0].record_id, moved_id);
     assert!(!reparse.is_reparse_point(&chrome_cache));
     assert!(!chrome_cache.exists());

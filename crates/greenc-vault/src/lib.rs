@@ -46,10 +46,9 @@ pub use guard::{
     estimate_unit_net_bytes, is_valid_staging_unit_id, recover_staging_dir,
     recover_staging_dir_with_options, resolve_staging_dir_checked, run_guard_for_quota,
     scan_drive_units, scan_drive_units_with_mode, GuardDriveOutcome, GuardRunOptions,
-    StagingJournalEntry, StagingMode,
-    StagingRecoveryOptions, StagingRecoveryReport, StagingState, BUSY_TOOL_CACHE_TTL,
-    DEFAULT_GUARD_RETENTION_DAYS, FIXED_RETRY_COOLDOWN_MINUTES, GUARD_AUTO_CLEAN_PROFILE_IDS,
-    MAX_STAGING_JOURNAL_BYTES, MIN_EFFECTIVE_NET_RATIO,
+    StagingJournalEntry, StagingMode, StagingRecoveryOptions, StagingRecoveryReport, StagingState,
+    BUSY_TOOL_CACHE_TTL, DEFAULT_GUARD_RETENTION_DAYS, FIXED_RETRY_COOLDOWN_MINUTES,
+    GUARD_AUTO_CLEAN_PROFILE_IDS, MAX_STAGING_JOURNAL_BYTES, MIN_EFFECTIVE_NET_RATIO,
 };
 pub use manifest::{compute_bytes_sha256, compute_file_sha256, VaultManifest};
 pub use profiles::{CleanupProfile, PresetProfiles, ProfileCategory};
