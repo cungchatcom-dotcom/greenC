@@ -716,3 +716,146 @@ fn undo_refuses_when_the_link_was_changed_by_someone_else() {
     assert!(e.path("D/Slack/a.db").exists());
     assert!(leftovers(&e, "restoring.").is_empty());
 }
+
+// --- Phase 2 T2: Browser profile & symlink preflight gates + warm_cache app_id/target contract ---
+
+#[test]
+fn preflight_refuses_browser_profile_roots_and_accepts_allowlisted_cache() {
+    let e = env();
+    let user_data = e.path("Local/Google/Chrome/User Data");
+    let default_profile = user_data.join("Default");
+    let allowlisted_cache = default_profile.join("Cache");
+    fs::create_dir_all(&allowlisted_cache).unwrap();
+
+    let mk = |id: &str, source_path: PathBuf| RelocationCandidate {
+        id: id.to_string(),
+        name: "Chrome".to_string(),
+        strategy: RelocationStrategyKind::Junction,
+        source_path,
+        default_target_path: e.path("D/GreenC/Relocated/cache_chrome_cache"),
+        size_bytes: 1024,
+        file_count: 1,
+        is_locked: false,
+        locked_processes: vec!["chrome.exe".to_string()],
+        how_description: String::new(),
+        is_advanced: false,
+        is_eligible: true,
+        ineligible_reason: None,
+    };
+
+    assert!(
+        TransactionalMover::preflight(&mk("bad_user_data", user_data)).is_err(),
+        "Chrome User Data root must be refused by preflight"
+    );
+    assert!(
+        TransactionalMover::preflight(&mk("bad_default", default_profile)).is_err(),
+        "Chrome User Data\\Default profile must be refused by preflight"
+    );
+    assert!(
+        TransactionalMover::preflight(&mk("warm_cache_chrome_cache", allowlisted_cache)).is_ok(),
+        "Allowlisted Default\\Cache must be accepted by preflight"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn preflight_refuses_source_that_is_already_a_symlink() {
+    let e = env();
+    let real_target = e.path("Elsewhere/Cache");
+    fs::create_dir_all(&real_target).unwrap();
+    let link_source = e.path("Local/Google/Chrome/User Data/Default/Cache");
+    fs::create_dir_all(link_source.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&real_target, &link_source).unwrap();
+
+    let cand = RelocationCandidate {
+        id: "warm_cache_chrome_cache".to_string(),
+        name: "Google Chrome Cache".to_string(),
+        strategy: RelocationStrategyKind::Junction,
+        source_path: link_source,
+        default_target_path: e.path("D/GreenC/Relocated/cache_chrome_cache"),
+        size_bytes: 1024,
+        file_count: 1,
+        is_locked: false,
+        locked_processes: vec!["chrome.exe".to_string()],
+        how_description: String::new(),
+        is_advanced: false,
+        is_eligible: true,
+        ineligible_reason: None,
+    };
+
+    assert!(
+        TransactionalMover::preflight(&cand).is_err(),
+        "preflight must refuse a source_path that is already a symlink/reparse point"
+    );
+}
+
+#[test]
+fn warm_cache_relocate_persists_app_id_and_default_target_and_supports_undo() {
+    let e = env();
+    let source = e.path("Local/Google/Chrome/User Data/Default/Cache");
+    e.write("Local/Google/Chrome/User Data/Default/Cache/data_0", b"cached-payload");
+    let target = e.path("D/GreenC/Relocated/cache_chrome_cache");
+
+    // Verify canonical Windows target path helper
+    assert_eq!(
+        greenc_relocate::warm_cache_target_path('d', "chrome_cache"),
+        PathBuf::from(r"D:\GreenC\Relocated\cache_chrome_cache")
+    );
+
+    let cand = RelocationCandidate {
+        id: greenc_relocate::warm_cache_app_id("chrome_cache"),
+        name: "Google Chrome Cache".to_string(),
+        strategy: RelocationStrategyKind::Junction,
+        source_path: source.clone(),
+        default_target_path: target.clone(),
+        size_bytes: 14,
+        file_count: 1,
+        is_locked: false,
+        locked_processes: vec!["chrome.exe".to_string()],
+        how_description: String::new(),
+        is_advanced: false,
+        is_eligible: true,
+        ineligible_reason: None,
+    };
+
+    let rec = TransactionalMover::relocate_junction(
+        &cand,
+        MoveOptions {
+            target_drive: 'D',
+            custom_target_path: None,
+        },
+        &e.db,
+        &volumes(),
+        &e.reparse,
+        &MockProcessServiceProbe::new(),
+        &MockShellFolderApi::new(),
+        &TaskControl::new(),
+        |_, _| {},
+    )
+    .unwrap();
+
+    assert_eq!(rec.app_id, "warm_cache_chrome_cache");
+    assert_eq!(rec.target_path, target);
+    assert_eq!(rec.status, RelocationStatus::Done);
+    assert_eq!(e.reparse.get_junction_target(&source).unwrap(), target);
+    assert_eq!(fs::read(target.join("data_0")).unwrap(), b"cached-payload");
+
+    // Undo refused while chrome.exe is running
+    let busy_probe = MockProcessServiceProbe::new();
+    busy_probe.set_process_running("chrome.exe", true);
+    let undo_busy = TransactionalMover::undo_relocation(
+        rec.id.unwrap(),
+        &e.db,
+        &volumes(),
+        &e.reparse,
+        &MockShellFolderApi::new(),
+        &busy_probe,
+        &TaskControl::new(),
+    );
+    assert!(undo_busy.is_err(), "undo must refuse while chrome.exe is running");
+
+    // Undo succeeds once closed
+    let undone = undo(&e, rec.id.unwrap(), &e.reparse).unwrap();
+    assert_eq!(undone.status, RelocationStatus::Undone);
+    assert_eq!(fs::read(source.join("data_0")).unwrap(), b"cached-payload");
+}

@@ -13,7 +13,7 @@ use greenc_core::models::{
 };
 use greenc_core::task::TaskControl;
 use greenc_platform::traits::{
-    ProcessServiceProbe, ReparsePointApi, ShellFolderApi, Win32VolumeApi,
+    NativeReparsePointApi, ProcessServiceProbe, ReparsePointApi, ShellFolderApi, Win32VolumeApi,
 };
 use greenc_platform::RelocationLock;
 use greenc_storage::db::GreenCDb;
@@ -133,6 +133,27 @@ impl TransactionalMover {
                 reason: candidate.ineligible_reason.clone().unwrap_or_else(|| {
                     format!("'{}' is not eligible for relocation", candidate.id)
                 }),
+            });
+        }
+        if greenc_core::config::is_protected_browser_user_data_path(&candidate.source_path) {
+            return Err(GreenCError::PreconditionBlocked {
+                operation: "relocate".to_string(),
+                reason: format!(
+                    "'{}' là dữ liệu hồ sơ/cookie trình duyệt được bảo vệ và không được di chuyển",
+                    candidate.source_path.display()
+                ),
+            });
+        }
+        if fs::symlink_metadata(&candidate.source_path)
+            .is_ok_and(|m| m.file_type().is_symlink())
+            || NativeReparsePointApi.is_reparse_point(&candidate.source_path)
+        {
+            return Err(GreenCError::PreconditionBlocked {
+                operation: "relocate".to_string(),
+                reason: format!(
+                    "{} đã là một liên kết (symlink/junction)",
+                    candidate.source_path.display()
+                ),
             });
         }
         if greenc_core::config::is_windows_apps_or_packages_path(&candidate.source_path) {
@@ -439,6 +460,9 @@ impl TransactionalMover {
                 .filter(|p| p.app_id == record.app_id)
                 .flat_map(|p| p.process_names),
         );
+        processes.extend(crate::warm_cache::warm_cache_processes_for_app_id(
+            &record.app_id,
+        ));
         CandidateQualificationEngine::check_process_running(&processes, proc_probe)?;
 
         // Validate free space on the destination of the undo (the source volume)
