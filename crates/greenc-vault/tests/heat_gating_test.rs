@@ -193,7 +193,7 @@ fn symlinked_cache_root_is_skipped_in_all_modes() {
     for mode in [CacheCleanAgeMode::ColdOnly, CacheCleanAgeMode::IncludeWarm] {
         let units = PresetProfiles::scan_profile_dirs_as_units_with_mode(
             &profile,
-            &[link_root.clone()],
+            std::slice::from_ref(&link_root),
             now,
             mode,
             &ctrl,
@@ -218,21 +218,34 @@ fn browser_profile_and_cookie_paths_remain_strictly_protected() {
 
     // Even if a Chrome User Data/Default profile dir is 90 days old, it must NEVER be scanned.
     let profile_root = dir.path().join("Google/Chrome/User Data/Default");
-    write_aged_file(&profile_root.join("Cookies"), b"secret-cookie", 90 * DAY, now);
-    write_aged_file(&profile_root.join("Login Data"), b"secret-login", 90 * DAY, now);
-    write_aged_file(&profile_root.join("History"), b"secret-history", 90 * DAY, now);
+    write_aged_file(
+        &profile_root.join("Cookies"),
+        b"secret-cookie",
+        90 * DAY,
+        now,
+    );
+    write_aged_file(
+        &profile_root.join("Login Data"),
+        b"secret-login",
+        90 * DAY,
+        now,
+    );
+    write_aged_file(
+        &profile_root.join("History"),
+        b"secret-history",
+        90 * DAY,
+        now,
+    );
 
     // Even inside a Cold cache directory, protected filenames (Cookies, Login Data) must be skipped.
-    let cold_cache = dir
-        .path()
-        .join("Google/Chrome/User Data/Default/Cache");
+    let cold_cache = dir.path().join("Google/Chrome/User Data/Default/Cache");
     write_aged_file(&cold_cache.join("Cookies"), b"do-not-delete", 90 * DAY, now);
     write_aged_file(&cold_cache.join("data_1"), b"safe-cache", 90 * DAY, now);
 
     for mode in [CacheCleanAgeMode::ColdOnly, CacheCleanAgeMode::IncludeWarm] {
         let profile_units = PresetProfiles::scan_profile_dirs_as_units_with_mode(
             &profile,
-            &[profile_root.clone()],
+            std::slice::from_ref(&profile_root),
             now,
             mode,
             &ctrl,
@@ -246,7 +259,7 @@ fn browser_profile_and_cookie_paths_remain_strictly_protected() {
 
         let cache_units = PresetProfiles::scan_profile_dirs_as_units_with_mode(
             &profile,
-            &[cold_cache.clone()],
+            std::slice::from_ref(&cold_cache),
             now,
             mode,
             &ctrl,
@@ -279,7 +292,7 @@ fn package_managers_20_day_unit_skipped_in_cold_only_cleaned_in_include_warm() {
 
     let cold_units = PresetProfiles::scan_profile_dirs_as_units_with_mode(
         &profile,
-        &[cargo_cache.clone()],
+        std::slice::from_ref(&cargo_cache),
         now,
         CacheCleanAgeMode::ColdOnly,
         &ctrl,

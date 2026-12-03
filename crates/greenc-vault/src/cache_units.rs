@@ -424,7 +424,10 @@ pub fn scan_dev_cache_root_with_atime_reliability(
         return Vec::new();
     };
     let reparse = NativeReparsePointApi;
-    if root_meta.file_type().is_symlink() || reparse.is_reparse_point(cache_root) || !root_meta.is_dir() {
+    if root_meta.file_type().is_symlink()
+        || reparse.is_reparse_point(cache_root)
+        || !root_meta.is_dir()
+    {
         return Vec::new();
     }
     let Some(tool) = classify_dev_cache_root(cache_root) else {

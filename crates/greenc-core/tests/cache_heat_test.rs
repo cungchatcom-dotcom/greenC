@@ -40,18 +40,9 @@ fn cache_clean_age_mode_default_and_serde() {
     let parsed: CacheCleanAgeMode = serde_json::from_str("\"include_warm\"").unwrap();
     assert_eq!(parsed, CacheCleanAgeMode::IncludeWarm);
 
-    assert_eq!(
-        serde_json::to_string(&CacheHeat::Hot).unwrap(),
-        "\"hot\""
-    );
-    assert_eq!(
-        serde_json::to_string(&CacheHeat::Warm).unwrap(),
-        "\"warm\""
-    );
-    assert_eq!(
-        serde_json::to_string(&CacheHeat::Cold).unwrap(),
-        "\"cold\""
-    );
+    assert_eq!(serde_json::to_string(&CacheHeat::Hot).unwrap(), "\"hot\"");
+    assert_eq!(serde_json::to_string(&CacheHeat::Warm).unwrap(), "\"warm\"");
+    assert_eq!(serde_json::to_string(&CacheHeat::Cold).unwrap(), "\"cold\"");
 }
 
 #[test]
@@ -139,7 +130,10 @@ fn effective_last_used_prefers_reliable_newer_atime() {
         .duration_since(atime)
         .or_else(|_| atime.duration_since(used))
         .unwrap();
-    assert!(diff <= Duration::from_secs(2), "expected atime, got {used:?}");
+    assert!(
+        diff <= Duration::from_secs(2),
+        "expected atime, got {used:?}"
+    );
 }
 
 #[test]
@@ -178,7 +172,10 @@ fn effective_last_used_falls_back_when_atime_unavailable() {
     let mtime = now - Duration::from_secs(12 * DAY);
 
     // Direct None case (simulates OS/filesystem where Metadata::accessed() returns Err)
-    assert_eq!(effective_last_used_from_times(Some(mtime), None, now), mtime);
+    assert_eq!(
+        effective_last_used_from_times(Some(mtime), None, now),
+        mtime
+    );
 
     // UNIX_EPOCH sentinel case on a real file
     let dir = tempdir().unwrap();

@@ -48,7 +48,12 @@ fn single_fresh_file_among_old_ones_makes_dir_hot() {
     let control = TaskControl::new();
 
     write_aged_file(&dir.path().join("old1.bin"), b"old-data", 60 * DAY, now);
-    write_aged_file(&dir.path().join("nested/old2.bin"), b"more-old", 40 * DAY, now);
+    write_aged_file(
+        &dir.path().join("nested/old2.bin"),
+        b"more-old",
+        40 * DAY,
+        now,
+    );
     write_aged_file(&dir.path().join("nested/fresh.bin"), b"new", 2 * DAY, now);
 
     let result = measure_cache_dir_heat(dir.path(), &policy, now, &control);
@@ -119,7 +124,10 @@ fn symlinked_root_sets_is_link_and_does_not_traverse() {
     std::os::unix::fs::symlink(&real_target, &link_root).unwrap();
 
     let result = measure_cache_dir_heat(&link_root, &policy, now, &control);
-    assert!(result.is_link, "symlinked root must be flagged with is_link=true");
+    assert!(
+        result.is_link,
+        "symlinked root must be flagged with is_link=true"
+    );
     assert_eq!(result.heat, CacheHeat::Hot);
     assert_eq!(result.file_count, 0);
     assert_eq!(result.total_bytes, 0);
@@ -155,14 +163,19 @@ fn depth_truncation_returns_hot_and_truncated() {
 
     write_aged_file(&dir.path().join("top.bin"), b"old", 60 * DAY, now);
     // 9 nested subdirectories exceed the default max depth of 8.
-    let deep = dir
-        .path()
-        .join("d1/d2/d3/d4/d5/d6/d7/d8/d9/deep_old.bin");
+    let deep = dir.path().join("d1/d2/d3/d4/d5/d6/d7/d8/d9/deep_old.bin");
     write_aged_file(&deep, b"deep", 60 * DAY, now);
 
     let result = measure_cache_dir_heat(dir.path(), &policy, now, &control);
-    assert!(result.truncated, "exceeding max depth must set truncated=true");
-    assert_eq!(result.heat, CacheHeat::Hot, "truncated walk must be conservatively Hot");
+    assert!(
+        result.truncated,
+        "exceeding max depth must set truncated=true"
+    );
+    assert_eq!(
+        result.heat,
+        CacheHeat::Hot,
+        "truncated walk must be conservatively Hot"
+    );
 }
 
 #[test]
@@ -173,16 +186,14 @@ fn entry_limit_truncation_returns_hot_and_truncated() {
     let control = TaskControl::new();
 
     for i in 0..10 {
-        write_aged_file(
-            &dir.path().join(format!("f{i}.bin")),
-            b"abc",
-            60 * DAY,
-            now,
-        );
+        write_aged_file(&dir.path().join(format!("f{i}.bin")), b"abc", 60 * DAY, now);
     }
 
     let result = measure_cache_dir_heat_with_limits(dir.path(), &policy, now, &control, 8, 5);
-    assert!(result.truncated, "exceeding max_entries must set truncated=true");
+    assert!(
+        result.truncated,
+        "exceeding max_entries must set truncated=true"
+    );
     assert_eq!(result.heat, CacheHeat::Hot);
 }
 

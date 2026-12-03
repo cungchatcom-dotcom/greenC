@@ -5,8 +5,8 @@
 
 use greenc_core::cache_heat::{effective_last_used, CacheHeat, CacheHeatPolicy};
 use greenc_core::task::TaskControl;
-use greenc_platform::traits::{NativeReparsePointApi, ReparsePointApi};
 use greenc_platform::detect_atime_reliability;
+use greenc_platform::traits::{NativeReparsePointApi, ReparsePointApi};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 

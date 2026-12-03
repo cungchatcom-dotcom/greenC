@@ -127,7 +127,11 @@ fn cli_analyze_and_clean_dry_run_respect_heat_gating_and_emit_cache_heat() {
         .get("cache_heat")
         .and_then(|v| v.as_array())
         .expect("analyze --json must include cache_heat array");
-    assert_eq!(heat_entries.len(), 4, "expected 4 cache roots: {heat_entries:?}");
+    assert_eq!(
+        heat_entries.len(),
+        4,
+        "expected 4 cache roots: {heat_entries:?}"
+    );
 
     let find_heat = |substr: &str| {
         heat_entries
