@@ -6,7 +6,8 @@
 //! is not running, alongside current Canary Vault disk usage.
 //!
 //! Safety bounds:
-//! - Bounded directory traversal depth (`max_depth`, default 6).
+//! - Bounded directory traversal depth (`max_depth`, default 6), counted from the scan root and
+//!   again from each git repo/worktree found, so deeply nested checkouts are not cut short.
 //! - Bounded wall-clock scan duration (`max_duration`, default 10s).
 //! - Never follows symlinks.
 //! - Never crosses filesystem / drive boundaries (`st_dev` on Unix, volume prefix on Windows).
@@ -22,7 +23,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 /// Default minimum idle age (3 days) for build-output suggestions.
 pub const DEFAULT_SUGGEST_MIN_STALE_DAYS: u64 = 3;
-/// Default maximum directory traversal depth.
+/// Default maximum directory traversal depth (from the scan root, restarting at each git repo).
 pub const DEFAULT_SUGGEST_MAX_DEPTH: usize = 6;
 /// Default wall-clock scan timeout.
 pub const DEFAULT_SUGGEST_MAX_DURATION_SECS: u64 = 10;
@@ -63,6 +64,10 @@ pub struct BuildOutputSuggestion {
     pub stale_days: u64,
     pub git_ignored: bool,
     pub associated_tool: String,
+    /// Some file was read within the idle window even though nothing was rebuilt (e.g. the project
+    /// is open in an editor). Informational: the directory is still regenerable.
+    #[serde(default)]
+    pub recently_read: bool,
 }
 
 /// Summary of Canary Vault disk footprint.
@@ -189,15 +194,25 @@ fn is_git_ignored(repo_root: &Path, candidate: &Path) -> bool {
     false
 }
 
-/// Measures directory total bytes and newest `max(mtime, reliable_atime)` for files (and `mtime` for dirs)
-/// without following symlinks or crossing devices, bounded by `deadline`.
+/// Size and activity of one build output directory.
+struct DirUsage {
+    total_bytes: u64,
+    /// Newest `mtime` of any file or directory: the last time something was built or installed.
+    last_written: SystemTime,
+    /// Newest `max(mtime, reliable_atime)`: also counts files that were only read.
+    last_used: SystemTime,
+    timed_out: bool,
+}
+
+/// Measures total bytes, last write and last use of `dir` without following symlinks or crossing
+/// devices, bounded by `deadline`.
 fn measure_dir_size_and_latest(
     dir: &Path,
     expected_dev: Option<u64>,
     now: SystemTime,
     deadline: Instant,
     ctrl: &TaskControl,
-) -> Option<(u64, SystemTime, bool)> {
+) -> Option<DirUsage> {
     let root_meta = std::fs::symlink_metadata(dir).ok()?;
     if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
         return None;
@@ -206,13 +221,19 @@ fn measure_dir_size_and_latest(
         return None;
     }
 
-    let mut total_bytes: u64 = 0;
-    let mut newest = root_meta.modified().unwrap_or(now);
+    let root_written = root_meta.modified().unwrap_or(now);
+    let mut usage = DirUsage {
+        total_bytes: 0,
+        last_written: root_written,
+        last_used: root_written,
+        timed_out: false,
+    };
     let mut stack: Vec<(PathBuf, usize)> = vec![(dir.to_path_buf(), 0)];
 
     while let Some((cur, depth)) = stack.pop() {
         if ctrl.is_cancelled() || Instant::now() >= deadline {
-            return Some((total_bytes, newest, true));
+            usage.timed_out = true;
+            return Some(usage);
         }
         if depth > 24 {
             continue;
@@ -222,7 +243,8 @@ fn measure_dir_size_and_latest(
         };
         for entry in rd.flatten() {
             if Instant::now() >= deadline {
-                return Some((total_bytes, newest, true));
+                usage.timed_out = true;
+                return Some(usage);
             }
             let p = entry.path();
             let Ok(meta) = std::fs::symlink_metadata(&p) else {
@@ -234,23 +256,20 @@ fn measure_dir_size_and_latest(
             if expected_dev.is_some() && device_id(&meta) != expected_dev {
                 continue;
             }
+            let written = meta.modified().unwrap_or(now);
             if meta.is_dir() {
-                let dm = meta.modified().unwrap_or(now);
-                if dm > newest {
-                    newest = dm;
-                }
+                usage.last_written = usage.last_written.max(written);
+                usage.last_used = usage.last_used.max(written);
                 stack.push((p, depth + 1));
             } else if meta.is_file() {
-                total_bytes = total_bytes.saturating_add(meta.len());
-                let used = effective_last_used(&meta, now);
-                if used > newest {
-                    newest = used;
-                }
+                usage.total_bytes = usage.total_bytes.saturating_add(meta.len());
+                usage.last_written = usage.last_written.max(written);
+                usage.last_used = usage.last_used.max(effective_last_used(&meta, now));
             }
         }
     }
 
-    Some((total_bytes, newest, false))
+    Some(usage)
 }
 
 /// Measures Canary Vault footprint (non-recursive + 1 level safe, no symlinks).
@@ -325,7 +344,7 @@ pub fn suggest_large_build_outputs_with_busy(
         }
         let root_dev = device_id(&root_meta);
 
-        // Stack items: (dir_path, depth, active_git_repo_root)
+        // Stack items: (dir_path, depth below the scan root or innermost repo, active_git_repo_root)
         let initial_repo = if root.join(".git").exists() {
             Some(root.clone())
         } else {
@@ -385,24 +404,32 @@ pub fn suggest_large_build_outputs_with_busy(
                             && is_git_ignored(repo, &path)
                             && seen_paths.insert(path.clone())
                         {
-                            if let Some((size_bytes, newest, timed_out)) =
-                                measure_dir_size_and_latest(
-                                    &path, root_dev, opts.now, deadline, ctrl,
-                                )
-                            {
-                                if timed_out {
+                            if let Some(usage) = measure_dir_size_and_latest(
+                                &path, root_dev, opts.now, deadline, ctrl,
+                            ) {
+                                if usage.timed_out {
                                     truncated = true;
                                 }
-                                let age = opts.now.duration_since(newest).unwrap_or(Duration::ZERO);
-                                if size_bytes > 0 && age >= min_age {
+                                let age_since =
+                                    |t| opts.now.duration_since(t).unwrap_or(Duration::ZERO);
+                                // Compiler output is idle once nothing rebuilds it: editors and
+                                // indexers keep reading a few files in it without needing the rest.
+                                // Installed dependencies are only ever read, so reads count there.
+                                let age = age_since(if kind_str == "node_modules" {
+                                    usage.last_used
+                                } else {
+                                    usage.last_written
+                                });
+                                if usage.total_bytes > 0 && age >= min_age {
                                     suggestions.push(BuildOutputSuggestion {
                                         path: path.clone(),
                                         repo_root: repo.clone(),
                                         kind: kind_str.to_string(),
-                                        size_bytes,
+                                        size_bytes: usage.total_bytes,
                                         stale_days: age.as_secs() / 86_400,
                                         git_ignored: true,
                                         associated_tool: tool.as_str().to_string(),
+                                        recently_read: age_since(usage.last_used) < min_age,
                                     });
                                 }
                             }
@@ -417,14 +444,15 @@ pub fn suggest_large_build_outputs_with_busy(
                 }
 
                 // Check if this subdirectory is itself a git repo or git worktree (`.git` dir OR file!).
-                let child_repo = if path.join(".git").exists() {
-                    Some(path.clone())
+                // Its own layout decides how deep outputs sit, so the depth budget restarts there.
+                let (child_depth, child_repo) = if path.join(".git").exists() {
+                    (0, Some(path.clone()))
                 } else {
-                    repo_root.clone()
+                    (depth + 1, repo_root.clone())
                 };
 
                 if depth < opts.max_depth {
-                    stack.push((path, depth + 1, child_repo));
+                    stack.push((path, child_depth, child_repo));
                 }
             }
         }

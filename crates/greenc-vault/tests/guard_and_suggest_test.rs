@@ -583,6 +583,80 @@ fn guard_suggest_reports_stale_gitignored_build_outputs_read_only_and_skips_syml
     assert!(busy_report.suggestions.is_empty());
 }
 
+/// Creates a git repo (worktree-style `.git` file) ignoring the usual build outputs.
+fn make_ignoring_repo(repo: &Path) {
+    std::fs::create_dir_all(repo).unwrap();
+    std::fs::write(
+        repo.join(".git"),
+        "gitdir: /nonexistent/.git/worktrees/wt\n",
+    )
+    .unwrap();
+    std::fs::write(repo.join(".gitignore"), "build/\ntarget/\nnode_modules/\n").unwrap();
+}
+
+/// 2026-12-11 incident: `~/projects/<group>/<repo>/.worktrees/<wt>/android_native_app/app/build`
+/// sits 7 levels below HOME, so the depth limit (6, counted from HOME) hid every stale worktree build.
+#[test]
+fn guard_suggest_counts_depth_from_the_repo_not_from_home() {
+    let dir = tempdir().unwrap();
+    let now = SystemTime::now();
+    let main_repo = dir.path().join("projects/group/app-repo");
+    let worktree = main_repo.join(".worktrees/old-branch");
+    make_ignoring_repo(&main_repo);
+    make_ignoring_repo(&worktree);
+
+    let build = worktree.join("android_native_app/app/build");
+    write_aged(&build.join("app.apk"), &vec![0xABu8; 64 * 1024], 12, now);
+    backdate_dir(&build, 12, now);
+
+    let mut opts =
+        SuggestOptions::with_defaults(vec![dir.path().to_path_buf()], dir.path().join("Vault"));
+    opts.now = now;
+    let report = suggest_large_build_outputs(&opts, &MockDevToolProbe::idle(), &TaskControl::new());
+    let paths: Vec<_> = report.suggestions.iter().map(|s| s.path.clone()).collect();
+    assert_eq!(paths, vec![build]);
+
+    // The limit still applies inside one repo.
+    opts.max_depth = 1;
+    let shallow =
+        suggest_large_build_outputs(&opts, &MockDevToolProbe::idle(), &TaskControl::new());
+    assert!(shallow.suggestions.is_empty());
+}
+
+/// 2026-12-11 incident: an editor (rust-analyzer) only READ a few files inside an 8 GB `target` last
+/// built 8 days earlier. Reading must not make the whole build output look freshly built.
+#[test]
+fn guard_suggest_ages_build_outputs_by_last_build_not_last_read() {
+    let dir = tempdir().unwrap();
+    let now = SystemTime::now();
+    let repo = dir.path().join("repo");
+    make_ignoring_repo(&repo);
+    std::fs::write(repo.join("Cargo.toml"), "[workspace]\n").unwrap();
+
+    let read_today = |path: &Path| {
+        write_aged(path, &vec![0xABu8; 64 * 1024], 8, now);
+        let built = now - Duration::from_secs(8 * 86_400);
+        let f = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        f.set_times(FileTimes::new().set_modified(built).set_accessed(now))
+            .unwrap();
+        backdate_dir(path.parent().unwrap(), 8, now);
+    };
+    read_today(&repo.join("target/libmacro.so"));
+    // Dependencies are read, never rebuilt, while a project is in use: reads DO count there.
+    read_today(&repo.join("node_modules/index.js"));
+
+    let mut opts =
+        SuggestOptions::with_defaults(vec![dir.path().to_path_buf()], dir.path().join("Vault"));
+    opts.now = now;
+    let report = suggest_large_build_outputs(&opts, &MockDevToolProbe::idle(), &TaskControl::new());
+    let found: Vec<_> = report
+        .suggestions
+        .iter()
+        .map(|s| (s.kind.as_str(), s.stale_days, s.recently_read))
+        .collect();
+    assert_eq!(found, vec![("target", 8, true)]);
+}
+
 #[test]
 fn toctou_skips_unit_if_replaced_with_new_inode_or_touched_before_delete() {
     let dir = tempdir().unwrap();

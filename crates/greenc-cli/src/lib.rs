@@ -243,7 +243,7 @@ pub enum GuardCommands {
         /// Minimum idle age in days (default: 3).
         #[arg(long, default_value_t = 3)]
         min_days: u64,
-        /// Maximum directory traversal depth (default: 6).
+        /// Maximum directory depth, restarting at each git repo or worktree (default: 6).
         #[arg(long, default_value_t = 6)]
         max_depth: usize,
         /// Maximum scan wall-clock time in seconds (default: 10).
@@ -1936,13 +1936,36 @@ fn execute_inner(cli: Cli, db_path: &Path, ctrl: &Arc<TaskControl>) -> Result<se
 
                 let total_gb = report.total_suggestable_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
                 let vault_gb = report.vault.total_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
-                let human = format!(
+                let mut human = format!(
                     "Gợi ý (chỉ đọc): {} thư mục output build cũ ({:.2} GB) | Vault: {} gói ({:.2} GB)",
                     report.suggestions.len(),
                     total_gb,
                     report.vault.archive_count,
                     vault_gb
                 );
+                const MAX_LISTED: usize = 10;
+                for s in report.suggestions.iter().take(MAX_LISTED) {
+                    human.push_str(&format!(
+                        "\n  - {} (cũ {} ngày{}): {}",
+                        format_bytes_vi(s.size_bytes),
+                        s.stale_days,
+                        if s.recently_read {
+                            ", gần đây có chương trình đọc"
+                        } else {
+                            ""
+                        },
+                        s.path.display()
+                    ));
+                }
+                if report.suggestions.len() > MAX_LISTED {
+                    human.push_str(&format!(
+                        "\n  … và {} thư mục khác (xem đủ bằng --json)",
+                        report.suggestions.len() - MAX_LISTED
+                    ));
+                }
+                if report.truncated_by_time_limit {
+                    human.push_str("\nChưa quét hết vì quá thời gian; tăng --max-secs để quét đủ.");
+                }
 
                 let mut val = serde_json::to_value(&report)?;
                 if let Some(obj) = val.as_object_mut() {

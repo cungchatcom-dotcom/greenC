@@ -7,6 +7,14 @@ Ghi thay đổi mới vào mục **Unreleased**. Khi phát hành, `scripts/versi
 
 ## [Unreleased]
 
+### Sửa
+- `greenc-cli guard suggest` và dòng gợi ý của Canh gác không còn bỏ sót output build lớn:
+  - Độ sâu quét tính lại từ mỗi kho git/worktree, nên thấy được `app/build` nằm sâu trong `.worktrees/`.
+  - `target`, `build`, `.gradle` được tính tuổi theo lần biên dịch cuối; trình soạn mã chỉ đọc vài tệp không còn làm cả thư mục bị coi là mới. `node_modules` vẫn tính cả lần đọc.
+
+### Cải thiện
+- `greenc-cli guard suggest` in danh sách thư mục (tối đa 10, lớn nhất trước) thay vì chỉ tổng dung lượng, và báo khi chưa quét hết. `--json` có thêm `recently_read`.
+
 ## [2.4.2] - 2026-12-03
 
 ### Bảo mật dữ liệu
