@@ -7,6 +7,8 @@ Ghi thay đổi mới vào mục **Unreleased**. Khi phát hành, `scripts/versi
 
 ## [Unreleased]
 
+## [2.4.3] - 2026-12-11
+
 ### Sửa
 - `greenc-cli guard suggest` và dòng gợi ý của Canh gác không còn bỏ sót output build lớn:
   - Độ sâu quét tính lại từ mỗi kho git/worktree, nên thấy được `app/build` nằm sâu trong `.worktrees/`.
